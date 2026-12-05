@@ -32,6 +32,7 @@ constexpr int64_t kDefaultThresholdCentivolts = 160;
 constexpr int32_t kMillivoltsPerCentivolt = 10;
 constexpr const char* kDeviceName = "DLA";
 constexpr uint64_t kWchCleanBitsPerSecond = 1'600'000'000;
+constexpr uint64_t kLinkBytesPerSecond = kMaxDataRateBitsPerSecond / 8;
 
 }
 
@@ -223,6 +224,7 @@ std::expected<void, std::string> DlaAnalyzer::capture(const bitoscope::plugin::C
                              .count();
       return packed->feed(bytes, write);
     };
+    stream_.linkBytesPerSecond = kLinkBytesPerSecond;
     device_->streamSamples(sink, stream_);
     stream_.deliver = nullptr;
   } else {
