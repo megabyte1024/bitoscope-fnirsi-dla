@@ -15,6 +15,7 @@ namespace fnirsi {
 namespace {
 
 constexpr std::string_view kOwnFirmwareMark = "megabyte";
+constexpr std::string_view kFpgaImageMark = "megabyte DLA16 FPGA";
 constexpr uint32_t kCrcPolynomial = 0xEDB88320u;
 
 constexpr std::array<uint32_t, 256> makeCrcTable() {
@@ -58,6 +59,7 @@ bool holdsText(std::span<const uint8_t> image, std::string_view text) {
 std::optional<FirmwareModel> identifiedModel(const FirmwareParts& parts) {
   if (parts.fpga) {
     if (const auto model = knownFpgaModel(parts.fpga_crc)) return model;
+    if (parts.marked_fpga) return FirmwareModel::k16Channels;
   }
   if (parts.layout == FileLayout::kContainer) return knownFirmwareModel(parts.sha256);
   return std::nullopt;
@@ -80,6 +82,8 @@ std::optional<FirmwareModel> knownFpgaModel(uint32_t crc) {
 
 bool holdsOwnFirmwareMark(std::span<const uint8_t> mcu_image) { return holdsText(mcu_image, kOwnFirmwareMark); }
 
+bool holdsFpgaImageMark(std::span<const uint8_t> fpga_image) { return holdsText(fpga_image, kFpgaImageMark); }
+
 bool holdsBootloaderInstallerMark(std::span<const uint8_t> mcu_image) {
   return holdsText(mcu_image, kBootloaderInstallerMark);
 }
@@ -93,6 +97,7 @@ std::expected<FirmwareParts, std::string> splitFirmwareFile(std::span<const uint
     parts.mcu = container->mcu;
     parts.fpga = container->fpga;
     parts.fpga_crc = crc32Of(imageBytes(file, container->fpga));
+    parts.marked_fpga = holdsFpgaImageMark(imageBytes(file, container->fpga));
     return parts;
   }
   parts.fpga_crc = crc32Of(file);
@@ -109,6 +114,7 @@ std::expected<FirmwareParts, std::string> splitFirmwareFile(std::span<const uint
   if (file.size() > kMaxMcuImageBytes && file.size() <= kMaxFpgaImageBytes) {
     parts.layout = FileLayout::kFpgaImage;
     parts.fpga = wholeFileAs(kRawFpgaWireName, file.size());
+    parts.marked_fpga = holdsFpgaImageMark(file);
     return parts;
   }
   return std::unexpected(std::format(
@@ -135,7 +141,7 @@ PartsVerdict judgeFirmwareParts(const FirmwareParts& parts, std::span<const uint
                                "analyzer.",
                                what, channelsOf(*analyzer)));
   }
-  const bool fpgaKnown = !parts.fpga || knownFpgaModel(parts.fpga_crc).has_value();
+  const bool fpgaKnown = !parts.fpga || parts.marked_fpga || knownFpgaModel(parts.fpga_crc).has_value();
   const bool mcuKnown = !parts.mcu || (parts.layout == FileLayout::kContainer && knownFirmwareModel(parts.sha256)) ||
                         holdsOwnFirmwareMark(imageBytes(file, *parts.mcu));
   if (fpgaKnown && mcuKnown) return PartsVerdict{identified, {}};

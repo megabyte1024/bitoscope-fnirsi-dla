@@ -16,6 +16,7 @@ enum class SampleEncoding : uint32_t {
   SampleMajorPacked = 2,
   ChannelPlanes = 3,
   SkipRecord = 4,
+  ChannelRuns = 5,
 };
 
 inline size_t expectedPayloadBytes(SampleEncoding encoding, uint32_t num_channels, uint64_t num_samples) {

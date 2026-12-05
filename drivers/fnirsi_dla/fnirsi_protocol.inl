@@ -173,6 +173,14 @@ constexpr std::array<uint8_t, kSimpleTriggerSize> buildSimpleTrigger(
   return p;
 }
 
+constexpr std::array<uint8_t, kSimpleTriggerSize> buildPackedStart(uint32_t channel_mask) {
+  constexpr size_t kPackedByte = 3;
+  auto p = buildSimpleTrigger(channel_mask);
+  constexpr uint8_t kPackedShortForm = 0x03;
+  p[kPackedByte] = kPackedShortForm;
+  return p;
+}
+
 constexpr std::array<uint8_t, 0> buildStopPayload() { return {}; }
 
 constexpr std::array<uint8_t, 9> buildPwmStart(PwmPort port, uint32_t freq_hz,

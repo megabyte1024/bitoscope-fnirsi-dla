@@ -74,6 +74,8 @@ class CaptureRing {
   std::expected<void, RingWriteError> write(uint64_t capture_id, const RingChunk& chunk,
                                             std::span<const uint8_t> payload);
 
+  std::expected<void, RingWriteError> writeRuns(uint64_t capture_id, const RingChunk& chunk,
+                                                std::span<const uint8_t> payload, bool blocking);
   std::expected<std::span<uint8_t>, RingWriteError> beginChunk(uint64_t capture_id, uint64_t max_bytes,
                                                                bool blocking);
 

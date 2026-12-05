@@ -43,6 +43,10 @@ std::expected<SquareWave, std::string> decodeSquareWave(std::span<const uint8_t>
   return SquareWave{square->frequencyMilliHz, square->dutyPercent};
 }
 
+bool Sink::writeRuns(std::span<const uint8_t> payload, uint64_t numSamples) {
+  return bitoscope_write_runs(sink_, payload.data(), payload.size(), numSamples) == BITOSCOPE_OK;
+}
+
 bool Sink::write(std::span<const uint8_t> samples, uint64_t numSamples) {
   if (!sizeMatches(*this, samples, numSamples)) return false;
   return bitoscope_write_samples(sink_, samples.data(), numSamples) == BITOSCOPE_OK;

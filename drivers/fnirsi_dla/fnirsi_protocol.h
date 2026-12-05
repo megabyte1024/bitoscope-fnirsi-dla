@@ -11,12 +11,16 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace fnirsi {
 
 inline constexpr uint16_t kVendorId = 0x1a86;
 inline constexpr uint16_t kProductId = 0x5537;
+inline constexpr std::string_view kUsbManufacturer = "WCH";
+inline constexpr std::string_view kOpenFirmwareUsbManufacturer = "FNIRSI";
+inline constexpr std::string_view kOpenFirmwareUsbProduct = "DLA-16 Plus (open firmware)";
 inline constexpr uint8_t kInterfaceNumber = 0;
 
 inline constexpr uint8_t kEndpointCommandOut = 0x02;
@@ -34,7 +38,12 @@ enum class DirectCommand : uint8_t {
   kSetResetState = 0x87,
   kGetResetState = 0x88, // WHY: non-functional stub on real firmware; not used
   kGetStreamState = 0xA3,
+  kReadFpgaRegister = 0xA1,
 };
+
+inline constexpr uint16_t kFpgaDesignIdRegister = 0xE1;
+inline constexpr uint16_t kFirstPackedFpgaDesignId = 0x0001;
+inline constexpr uint16_t kOwnFpgaDesignId = 0x0001;
 
 constexpr std::array<uint8_t, kDirectCommandSize> buildDirectCommand(
     DirectCommand cmd, std::span<const uint8_t> payload = {});
@@ -51,6 +60,7 @@ struct McuVersion {
   bool own_firmware = false;
   bool busy = false;
   uint8_t bootloader_mark = 0;
+  std::optional<int32_t> applied_threshold_millivolts;
 };
 
 std::optional<McuVersion> parseMcuVersionReply(std::span<const uint8_t> reply);
@@ -58,6 +68,13 @@ std::optional<McuVersion> parseMcuVersionReply(std::span<const uint8_t> reply);
 std::string connectDescription(const McuVersion& version);
 
 bool asksStreamStateOverControl(const McuVersion& version);
+bool stopsOverControl(const McuVersion& version);
+
+std::optional<uint16_t> parseFpgaRegisterReply(std::span<const uint8_t> reply);
+
+bool packedCaptureCapable(const McuVersion& version, std::optional<uint16_t> design_id);
+
+std::optional<std::string> fpgaRefusal(const McuVersion& version, std::optional<uint16_t> design_id);
 
 struct ReadyWait {
   int waits = 0;
@@ -125,6 +142,8 @@ buildParameterSetting(uint64_t sample_rate_hz, int32_t threshold_millivolts,
                        uint32_t depth_samples);
 
 // WHY: Trigger type is always sent as 0: its byte has no confirmed effect on this firmware.
+constexpr std::array<uint8_t, kSimpleTriggerSize> buildPackedStart(uint32_t channel_mask);
+
 constexpr std::array<uint8_t, kSimpleTriggerSize> buildSimpleTrigger(
     uint32_t channel_mask);
 

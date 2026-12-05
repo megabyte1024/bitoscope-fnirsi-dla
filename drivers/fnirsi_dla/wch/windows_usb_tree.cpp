@@ -184,16 +184,66 @@ std::expected<std::vector<WindowsUsbDevice>, std::string> listWindowsUsbDevices(
   return devices;
 }
 
-UsbLinkSpeed windowsUsbLinkSpeed(const WindowsUsbDevice& device) {
-  if (device.ports.empty()) return UsbLinkSpeed::unknown;
+namespace {
+
+std::wstring parentHubPath(const WindowsUsbDevice& device) {
+  if (device.ports.empty()) return {};
   std::wstring id = widen(device.instanceId);
   DEVINST node = 0;
-  if (CM_Locate_DevNodeW(&node, id.data(), CM_LOCATE_DEVNODE_NORMAL) != CR_SUCCESS) return UsbLinkSpeed::unknown;
+  if (CM_Locate_DevNodeW(&node, id.data(), CM_LOCATE_DEVNODE_NORMAL) != CR_SUCCESS) return {};
   DEVINST parent = 0;
-  if (CM_Get_Parent(&parent, node, 0) != CR_SUCCESS) return UsbLinkSpeed::unknown;
+  if (CM_Get_Parent(&parent, node, 0) != CR_SUCCESS) return {};
   const auto parentId = instanceIdOf(parent);
-  if (!parentId) return UsbLinkSpeed::unknown;
-  const std::wstring hubPath = firstInterfacePath(GUID_DEVINTERFACE_USB_HUB, *parentId);
+  if (!parentId) return {};
+  return firstInterfacePath(GUID_DEVINTERFACE_USB_HUB, *parentId);
+}
+
+std::expected<std::vector<uint8_t>, std::string> hubDescriptor(const HubHandle& hub, ULONG port, uint8_t type,
+                                                               uint8_t index, uint16_t language) {
+  constexpr size_t kLongestDescriptor = 4096;
+  std::vector<uint8_t> buffer(sizeof(USB_DESCRIPTOR_REQUEST) + kLongestDescriptor);
+  auto* request = reinterpret_cast<USB_DESCRIPTOR_REQUEST*>(buffer.data());
+  request->ConnectionIndex = port;
+  request->SetupPacket.wValue = static_cast<USHORT>((type << 8) | index);
+  request->SetupPacket.wIndex = language;
+  request->SetupPacket.wLength = static_cast<USHORT>(kLongestDescriptor);
+  DWORD returned = 0;
+  const auto size = static_cast<DWORD>(buffer.size());
+  if (!DeviceIoControl(hub.get(), IOCTL_USB_GET_DESCRIPTOR_FROM_NODE_CONNECTION, buffer.data(), size, buffer.data(),
+                       size, &returned, nullptr)) {
+    return std::unexpected(
+        std::format("USB hub refused descriptor {} {} (error {})", type, index, GetLastError()));
+  }
+  if (returned < sizeof(USB_DESCRIPTOR_REQUEST)) return std::unexpected(std::string("USB hub returned no descriptor"));
+  return std::vector<uint8_t>(buffer.begin() + sizeof(USB_DESCRIPTOR_REQUEST), buffer.begin() + returned);
+}
+
+}
+
+std::expected<std::vector<uint8_t>, std::string> windowsUsbDescriptor(const WindowsUsbDevice& device, uint8_t type,
+                                                                      uint8_t index, uint16_t language) {
+  const std::wstring hubPath = parentHubPath(device);
+  if (hubPath.empty()) return std::unexpected(std::string("USB hub of device not found"));
+  const HubHandle hub(hubPath);
+  if (!hub.valid()) return std::unexpected(std::string("USB hub of device could not be opened"));
+  const ULONG port = device.ports.back();
+  if (type != USB_DEVICE_DESCRIPTOR_TYPE) return hubDescriptor(hub, port, type, index, language);
+  constexpr size_t kPipeRoom = 32;
+  std::vector<uint8_t> buffer(sizeof(USB_NODE_CONNECTION_INFORMATION_EX) + kPipeRoom * sizeof(USB_PIPE_INFO));
+  auto* connection = reinterpret_cast<USB_NODE_CONNECTION_INFORMATION_EX*>(buffer.data());
+  connection->ConnectionIndex = port;
+  DWORD returned = 0;
+  const auto size = static_cast<DWORD>(buffer.size());
+  if (!DeviceIoControl(hub.get(), IOCTL_USB_GET_NODE_CONNECTION_INFORMATION_EX, connection, size, connection, size,
+                       &returned, nullptr)) {
+    return std::unexpected(std::format("USB hub refused connection information (error {})", GetLastError()));
+  }
+  const auto* bytes = reinterpret_cast<const uint8_t*>(&connection->DeviceDescriptor);
+  return std::vector<uint8_t>(bytes, bytes + sizeof(USB_DEVICE_DESCRIPTOR));
+}
+
+UsbLinkSpeed windowsUsbLinkSpeed(const WindowsUsbDevice& device) {
+  const std::wstring hubPath = parentHubPath(device);
   if (hubPath.empty()) return UsbLinkSpeed::unknown;
   const HubHandle hub(hubPath);
   if (!hub.valid()) return UsbLinkSpeed::unknown;
@@ -238,6 +288,13 @@ std::expected<std::vector<WindowsUsbDevice>, std::string> listWindowsUsbDevices(
 }
 
 UsbLinkSpeed windowsUsbLinkSpeed([[maybe_unused]] const WindowsUsbDevice& device) { return UsbLinkSpeed::unknown; }
+
+std::expected<std::vector<uint8_t>, std::string> windowsUsbDescriptor([[maybe_unused]] const WindowsUsbDevice& device,
+                                                                      [[maybe_unused]] uint8_t type,
+                                                                      [[maybe_unused]] uint8_t index,
+                                                                      [[maybe_unused]] uint16_t language) {
+  return std::unexpected(std::string("USB hub descriptors are read on Windows only"));
+}
 
 }
 

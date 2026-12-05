@@ -63,4 +63,36 @@ std::expected<uint64_t, std::string> chunkPayloadBytes(uint32_t encoding, uint32
   return capturePayloadBytes(encoding, num_channels, num_samples);
 }
 
+std::expected<void, std::string> splitChannelRuns(std::span<const uint8_t> payload, uint32_t num_channels,
+                                                  std::span<std::span<const uint8_t>> segments) {
+  constexpr uint64_t kSizeBytes = 4;
+  if (num_channels == 0) return std::unexpected(std::string("chunk needs at least one channel"));
+  if (segments.size() != num_channels) {
+    return std::unexpected("channel-runs chunk of " + std::to_string(num_channels) + " channels given room for " +
+                           std::to_string(segments.size()));
+  }
+  const uint64_t table = kSizeBytes * num_channels;
+  if (payload.size() < table) {
+    return std::unexpected("channel-runs chunk of " + std::to_string(payload.size()) +
+                           " bytes is shorter than its size table of " + std::to_string(num_channels) + " channels");
+  }
+  uint64_t offset = table;
+  for (uint32_t c = 0; c < num_channels; ++c) {
+    const uint8_t* entry = payload.data() + kSizeBytes * c;
+    const uint64_t size =
+        uint64_t{entry[0]} | uint64_t{entry[1]} << 8 | uint64_t{entry[2]} << 16 | uint64_t{entry[3]} << 24;
+    if (size > payload.size() - offset) {
+      return std::unexpected("channel-runs chunk: segment of channel " + std::to_string(c) + " (" +
+                             std::to_string(size) + " bytes) runs past payload end");
+    }
+    segments[c] = payload.subspan(static_cast<size_t>(offset), static_cast<size_t>(size));
+    offset += size;
+  }
+  if (offset != payload.size()) {
+    return std::unexpected("channel-runs chunk holds " + std::to_string(payload.size() - offset) +
+                           " bytes past its segments");
+  }
+  return {};
+}
+
 }

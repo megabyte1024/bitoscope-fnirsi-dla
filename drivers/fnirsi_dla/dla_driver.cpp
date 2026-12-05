@@ -76,7 +76,11 @@ plugin::DriverDescription DlaDriver::description() {
   description.version = std::string(kDlaDriverVersion);
   description.transport = plugin::Transport::usb;
   description.finder =
-      plugin::usbFinder({plugin::UsbId{kVendorId, kProductId, kInterfaceNumber, std::string(kDlaFamilyName)}});
+      plugin::usbFinder({plugin::UsbId{kVendorId, kProductId, kInterfaceNumber, std::string(kDlaFamilyName),
+                                       std::string(kUsbManufacturer), {}},
+                         plugin::UsbId{kVendorId, kProductId, kInterfaceNumber, std::string(kDlaFamilyName),
+                                       std::string(kOpenFirmwareUsbManufacturer),
+                                       std::string(kOpenFirmwareUsbProduct)}});
   description.identify = [this](const plugin::FoundDevice& unit, plugin::Device& device) {
     return identify(unit, device);
   };
@@ -103,7 +107,9 @@ std::expected<void, plugin::DeviceFailure> DlaDriver::identify(const plugin::Fou
     return std::unexpected(plugin::DeviceFailure{plugin::DeviceProblem::other, std::move(why)});
   };
   (void)device.setName(dlaListedName(device_name, identity->usb_driver));
-  if (auto added = device.add(dlaAnalyzerInfo()); !added) return refused(std::move(added.error()));
+  if (auto added = device.add(dlaAnalyzerInfo(identity->packed_capable)); !added) {
+    return refused(std::move(added.error()));
+  }
   if (auto added = device.add(dlaGeneratorInfo()); !added) return refused(std::move(added.error()));
   if (auto added = device.add(firmwareUpdateFacetInfo(false, device_name)); !added) {
     return refused(std::move(added.error()));

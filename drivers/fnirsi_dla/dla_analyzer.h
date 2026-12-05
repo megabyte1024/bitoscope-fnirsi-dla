@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <expected>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -27,7 +28,7 @@ inline constexpr uint32_t kDlaChannels = 16;
 
 uint64_t prerollSamples(uint32_t preroll_ms, uint64_t hz);
 
-bitoscope::plugin::LogicAnalyzerInfo dlaAnalyzerInfo();
+bitoscope::plugin::LogicAnalyzerInfo dlaAnalyzerInfo(bool packed_capable);
 
 class DlaAnalyzer final : public bitoscope::plugin::LogicAnalyzer {
  public:
@@ -47,7 +48,16 @@ class DlaAnalyzer final : public bitoscope::plugin::LogicAnalyzer {
   std::array<uint8_t, kParameterSettingSize> parameter_setting_{};
   std::array<uint8_t, kSimpleTriggerSize> simple_trigger_{};
   bitoscope::plugin::UsbStream stream_;
+  bool packed_ = false;
+  uint32_t packed_lanes_ = 0;
+  uint64_t capture_rate_hz_ = 0;
+  uint32_t capture_inputs_ = 0;
+  uint64_t packed_skip_steps_ = 0;
+  std::vector<uint32_t> packed_kept_;
   std::string started_line_;
+  std::optional<int32_t> settled_threshold_millivolts_;
+  bool start_attempted_ = false;
+  int32_t starting_threshold_millivolts_ = 0;
   bool commands_answered_ = false;
   bool stop_answered_ = false;
   std::atomic<bool> replug_needed_ = false;

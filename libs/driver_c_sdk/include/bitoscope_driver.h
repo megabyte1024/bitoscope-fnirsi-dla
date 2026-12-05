@@ -375,6 +375,8 @@ int bitoscope_write_samples(bitoscope_sink* sink, const void* samples, uint64_t 
 
 int bitoscope_write_samples_now(bitoscope_sink* sink, const void* samples, uint64_t num_samples);
 
+int bitoscope_write_runs(bitoscope_sink* sink, const void* payload, uint64_t payload_bytes, uint64_t num_samples);
+
 void* bitoscope_begin_samples(bitoscope_sink* sink, uint64_t max_samples, int wait);
 int bitoscope_commit_samples(bitoscope_sink* sink, uint64_t num_samples);
 

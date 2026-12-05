@@ -57,6 +57,9 @@ UsbPathMatch matchWindowsUsbDevice(const UsbDeviceRecord& record, std::span<cons
 
 std::expected<std::vector<WindowsUsbDevice>, std::string> listWindowsUsbDevices();
 
+std::expected<std::vector<uint8_t>, std::string> windowsUsbDescriptor(const WindowsUsbDevice& device, uint8_t type,
+                                                                      uint8_t index, uint16_t language);
+
 UsbLinkSpeed windowsUsbLinkSpeed(const WindowsUsbDevice& device);
 
 }

@@ -22,6 +22,16 @@ bool openedOnWch(const bitoscope::plugin::UsbDevice& device) {
   return route != nullptr && route->openedOnWch();
 }
 
+std::expected<UsbFingerprint, std::string> openedWchFingerprint(const bitoscope::plugin::UsbDevice& device) {
+  bitoscope_usb_device* handle = device.get();
+  if (handle == nullptr || !handle->opened) return std::unexpected(std::string("device not open"));
+  const auto* route = dynamic_cast<const WchRoute*>(&handle->opened->system());
+  if (route == nullptr || !route->openedOnWch()) return std::unexpected(std::string("device is not on WCH driver"));
+  return readUsbFingerprint([route](uint8_t type, uint8_t index, uint16_t language) {
+    return route->descriptor(type, index, language);
+  });
+}
+
 std::expected<void, std::string> resetWchInEndpoint(const bitoscope::plugin::UsbDevice& device,
                                                     uint8_t endpointAddress) {
   bitoscope_usb_device* handle = device.get();

@@ -44,6 +44,12 @@ class GatedDevice final : public SampleStreamDevice {
   std::expected<void, std::string> sendFramed(FramedCommand cmd, std::span<const uint8_t> payload) override;
   void streamSamples(bitoscope::plugin::Sink& sink, const bitoscope::plugin::UsbStream& stream) override;
   EndpointReset endpointResetAfterStream() const override { return device_->endpointResetAfterStream(); }
+  bool packedCapable() const override { return device_->packedCapable(); }
+  std::optional<int32_t> appliedThresholdMillivolts() const override { return device_->appliedThresholdMillivolts(); }
+  std::optional<std::string> fpgaRefusal() const override { return device_->fpgaRefusal(); }
+  uint8_t lastStreamFault() const override { return device_->lastStreamFault(); }
+  void setOverflowCause(std::function<std::string()> cause) override { device_->setOverflowCause(std::move(cause)); }
+  std::optional<uint16_t> readFpgaRegister(uint16_t reg) override { return device_->readFpgaRegister(reg); }
 
  private:
   std::shared_ptr<SampleStreamDevice> device_;

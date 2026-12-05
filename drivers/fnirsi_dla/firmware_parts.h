@@ -30,6 +30,7 @@ uint32_t crc32Of(std::span<const uint8_t> data, uint32_t crc_in = 0);
 std::optional<FirmwareModel> knownFpgaModel(uint32_t crc);
 
 bool holdsOwnFirmwareMark(std::span<const uint8_t> mcu_image);
+bool holdsFpgaImageMark(std::span<const uint8_t> fpga_image);
 
 inline constexpr std::string_view kBootloaderInstallerMark = "DLA16-BOOTLOADER-INSTALLER";
 
@@ -42,6 +43,7 @@ struct FirmwareParts {
   std::optional<FirmwareImage> mcu;
   std::optional<FirmwareImage> fpga;
   uint32_t fpga_crc = 0;
+  bool marked_fpga = false;
   Sha256Digest sha256{};
 };
 

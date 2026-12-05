@@ -7,7 +7,9 @@
 #include <array>
 #include <cstdio>
 #include <fstream>
+#include <iterator>
 #include <mutex>
+#include <span>
 #include <string_view>
 #include <utility>
 #include <system_error>
@@ -49,17 +51,24 @@ std::string firstLineOf(const std::filesystem::path& file) {
   return line;
 }
 
-std::string sysfsDeviceName(const FoundUsbDevice& device) {
-  std::string name = std::to_string(device.bus) + "-";
-  for (size_t i = 0; i < device.ports.size(); ++i) {
+std::string sysfsDeviceName(uint8_t bus, std::span<const uint8_t> ports) {
+  std::string name = std::to_string(bus) + "-";
+  for (size_t i = 0; i < ports.size(); ++i) {
     if (i > 0) name += '.';
-    name += std::to_string(device.ports[i]);
+    name += std::to_string(ports[i]);
   }
   return name;
 }
 
+std::string sysfsAttribute(const std::filesystem::path& file) {
+  std::ifstream stream(file, std::ios::binary);
+  std::string text{std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>()};
+  if (!text.empty() && text.back() == '\n') text.pop_back();
+  return text;
+}
+
 std::string boundInterfaceDriver(const FoundUsbDevice& device, const std::filesystem::path& sysfsDevices) {
-  const std::string deviceName = sysfsDeviceName(device);
+  const std::string deviceName = sysfsDeviceName(device.bus, device.ports);
   const std::string configuration = firstLineOf(sysfsDevices / deviceName / "bConfigurationValue");
   if (configuration.empty()) return {};
   const std::filesystem::path interfaceDirectory =
@@ -94,6 +103,14 @@ UsbCheck checkUsbOnLinux(const FoundUsbDevice& device, const LinuxUsbCheckSeams&
   if (driver == kUsbfsDriver) return {UsbAvailability::busy, {}};
   return {UsbAvailability::other,
           "interface " + std::to_string(device.interfaceNumber) + " bound to kernel driver " + driver};
+}
+
+std::expected<UsbStrings, std::string> linuxUsbStrings(const std::filesystem::path& sysfsDevices,
+                                                       const UsbDeviceRecord& record) {
+  const std::filesystem::path device = sysfsDevices / sysfsDeviceName(record.bus, record.ports);
+  std::error_code error;
+  if (!std::filesystem::is_directory(device, error)) return std::unexpected("no sysfs entry " + device.generic_string());
+  return UsbStrings{sysfsAttribute(device / "manufacturer"), sysfsAttribute(device / "product")};
 }
 
 UsbCheck checkUsbOnWindows(const ExclusiveOpenResult& openAttempt, const SecondOpenAttempt& secondAttempt) {

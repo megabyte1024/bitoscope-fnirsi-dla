@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "usb_device.h"
+#include "usb_fingerprint.h"
 #include "usb_inventory.h"
 
 namespace fnirsi::wch {
@@ -25,6 +26,7 @@ struct WchListedDevice {
   UsbDeviceRecord record;
   std::string devicePath;
   UsbLinkSpeed speed = UsbLinkSpeed::unknown;
+  UsbDescriptorRead descriptor;
 };
 
 struct WchCompletion {

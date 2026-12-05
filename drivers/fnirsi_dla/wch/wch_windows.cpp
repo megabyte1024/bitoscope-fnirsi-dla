@@ -250,7 +250,10 @@ std::expected<std::vector<WchListedDevice>, UsbCall> listWchDevices() {
     if (match.kind != UsbPathMatchKind::found) continue;
     if (usbPathKindOfService(match.device->service) != UsbPathKind::wch) continue;
     if (match.device->wchDevicePath.empty()) continue;
-    listed.push_back(WchListedDevice{record, match.device->wchDevicePath, windowsUsbLinkSpeed(*match.device)});
+    listed.push_back(WchListedDevice{record, match.device->wchDevicePath, windowsUsbLinkSpeed(*match.device),
+                                     [device = *match.device](uint8_t type, uint8_t index, uint16_t language) {
+                                       return windowsUsbDescriptor(device, type, index, language);
+                                     }});
   }
   return listed;
 }

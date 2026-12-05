@@ -431,13 +431,17 @@ std::expected<host::pipe::DriverDevice, std::string> openDevice(host::PipeDriver
                                                                 const std::filesystem::path& directory) {
   auto driver = selectDriver(host.drivers(), driver_name, directory);
   if (!driver) return std::unexpected(driver.error());
-  auto list = host.listDevices(*driver);
-  if (!list) return std::unexpected("could not list devices of driver \"" + *driver + "\": " + list.error());
-  auto picked = selectDevice(*list, *driver, device);
-  if (!picked) return std::unexpected(picked.error());
-  auto id = host.open(*driver, picked->id);
+  std::string picked_id(device);
+  if (picked_id.empty()) {
+    auto list = host.listDevices(*driver);
+    if (!list) return std::unexpected("could not list devices of driver \"" + *driver + "\": " + list.error());
+    auto picked = selectDevice(*list, *driver, device);
+    if (!picked) return std::unexpected(picked.error());
+    picked_id = picked->id;
+  }
+  auto id = host.open(*driver, picked_id);
   if (!id) {
-    return std::unexpected("could not start driver \"" + *driver + "\" for device \"" + picked->id +
+    return std::unexpected("could not start driver \"" + *driver + "\" for device \"" + picked_id +
                            "\": " + id.error().message);
   }
   const auto connection = host.connection(*id);

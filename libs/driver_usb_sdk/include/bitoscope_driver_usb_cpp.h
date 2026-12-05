@@ -100,8 +100,12 @@ struct UsbStream {
   // IMPLEMENT: optional, as bitoscope_usb_halted_fn: the bytes at the start of the halted transfer that are good,
   // from your device's own count; an error fails the capture as without it (logged as a warning).
   std::function<std::expected<uint64_t, std::string>(uint64_t receivedBytes)> halted;
+  // IMPLEMENT: optional, as bitoscope_usb_stalled_fn: why your device stopped sending, if it knows; empty: nothing.
+  std::function<std::string()> stalled;
   bool drain = false;
   bool rawIo = false;
+  // IMPLEMENT: optional, as bitoscope_usb_stream.wait_for_room: wait for ring room instead of failing.
+  bool waitForRoom = false;
   uint64_t prerollSamples = 0;
   uint32_t transferBytes = 0;
   uint32_t transfers = 0;
@@ -111,18 +115,27 @@ struct UsbStream {
   uint32_t unitBytes = 0;
   uint32_t unitSamples = 0;
   std::string deviceName;
+  // IMPLEMENT: optional, as bitoscope_usb_deliver_fn: every endpoint byte in order; true: go on, false: capture over;
+  // an error fails the capture with it as the reason.
+  std::function<std::expected<bool, std::string>(std::span<const uint8_t> bytes)> deliver;
+  // IMPLEMENT: optional, as bitoscope_usb_stream.link_bytes_per_second: with deliver, your link's most bytes per
+  // second; automatic transfers then hold about 1 ms of it.
+  uint64_t linkBytesPerSecond = 0;
 };
 
 void streamUsb(Sink& sink, const UsbStream& stream);
 
 void addUsbStreamProperties(std::vector<PropertyNode>& properties);
 
-// IMPLEMENT: One USB product your driver drives (bitoscope_usb_id); genericName is optional (empty: displayName).
+// IMPLEMENT: One USB product your driver drives (bitoscope_usb_id); genericName is optional (empty: displayName), and
+// so are manufacturer and product, the strings that tell your device from others with its USB id (empty: any).
 struct UsbId {
   uint16_t vendorId = 0;
   uint16_t productId = 0;
   uint8_t interfaceNumber = 0;
   std::string genericName;
+  std::string manufacturer{};
+  std::string product{};
 };
 
 Finder usbFinder(const std::vector<UsbId>& ids);

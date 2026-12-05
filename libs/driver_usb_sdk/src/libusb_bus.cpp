@@ -9,11 +9,13 @@
 #include <array>
 #include <cstddef>
 #include <optional>
+#include <string>
 #include <span>
 #include <utility>
 #include <vector>
 
 #include "libusb_stream_transport.h"
+#include "usb_checks.h"
 
 namespace bitoscope::plugin_c_sdk {
 
@@ -77,7 +79,43 @@ class LibusbBus : public UsbBus {
     return {ExclusiveOpenOutcome::failed, "device no longer on bus"};
   }
 
+  std::expected<UsbStrings, std::string> strings(const UsbDeviceRecord& record) override {
+#if defined(__linux__)
+    // WHY: No control request here: one sent to device another program streams from can break its stream.
+    return linuxUsbStrings(systemLinuxUsbCheckSeams().sysfsDevices, record);
+#else
+    for (libusb_device* device : devices()) {
+      if (libusb_get_bus_number(device) != record.bus || libusb_get_device_address(device) != record.address) {
+        continue;
+      }
+      libusb_device_descriptor descriptor{};
+      if (libusb_get_device_descriptor(device, &descriptor) != LIBUSB_SUCCESS) {
+        return std::unexpected(std::string("device descriptor unreadable"));
+      }
+      libusb_device_handle* handle = nullptr;
+      const int opened = libusb_open(device, &handle);
+      if (opened != LIBUSB_SUCCESS) return std::unexpected(std::string(libusb_error_name(opened)));
+      auto manufacturer = stringOf(handle, descriptor.iManufacturer);
+      auto product = stringOf(handle, descriptor.iProduct);
+      libusb_close(handle);
+      if (!manufacturer) return std::unexpected(std::move(manufacturer.error()));
+      if (!product) return std::unexpected(std::move(product.error()));
+      return UsbStrings{std::move(*manufacturer), std::move(*product)};
+    }
+    return std::unexpected(std::string("device no longer on bus"));
+#endif
+  }
+
  private:
+  static std::expected<std::string, std::string> stringOf(libusb_device_handle* handle, uint8_t index) {
+    if (index == 0) return std::string();
+    constexpr size_t kMaxStringBytes = 256;
+    std::array<unsigned char, kMaxStringBytes> text{};
+    const int length = libusb_get_string_descriptor_ascii(handle, index, text.data(), static_cast<int>(text.size()));
+    if (length < 0) return std::unexpected(std::string(libusb_error_name(length)));
+    return std::string(reinterpret_cast<const char*>(text.data()), static_cast<size_t>(length));
+  }
+
   std::span<libusb_device*> devices() const { return {list_, count_}; }
 
   void releaseList() {

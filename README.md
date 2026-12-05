@@ -36,8 +36,9 @@ until it is replugged.
 
 ## Features
 
-- Logic analyzer: 1, 2, 4, 8 or 16 channels, sample rates from 1 MHz to 1 GHz, streamed over USB
-  up to 2 Gbit/s of sample data.
+- Logic analyzer: 1, 2, 4, 8 or 16 channels, sample rates from 1 MHz to 1 GHz, streamed over USB: with FNIRSI's
+  firmware up to 2 Gbit/s of sample data, with the open source firmware
+  ([fnirsi-dla-firmware](https://github.com/megabyte1024/fnirsi-dla-firmware)) up to 16 channels at 1 GHz.
 - Adjustable input threshold, -5.00 V to +5.00 V (default 1.60 V).
 - Signal generator: square wave (PWM) on outputs P0-P3, 1 Hz to 20 MHz, adjustable duty cycle.
 

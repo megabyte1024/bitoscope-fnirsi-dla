@@ -150,6 +150,7 @@ class Sink {
 
   bool write(std::span<const uint8_t> samples, uint64_t numSamples);
   bool writeNow(std::span<const uint8_t> samples, uint64_t numSamples);
+  bool writeRuns(std::span<const uint8_t> payload, uint64_t numSamples);
   std::span<uint8_t> begin(uint64_t maxSamples, bool wait);
   bool commit(uint64_t numSamples);
   uint64_t maxChunkSamples() const;

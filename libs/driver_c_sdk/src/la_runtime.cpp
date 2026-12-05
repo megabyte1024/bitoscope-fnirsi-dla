@@ -226,6 +226,24 @@ int write(bitoscope_sink* sink, const void* samples, uint64_t count, bool wait) 
   return delivered(*sink, 0);
 }
 
+int writeRuns(bitoscope_sink* sink, const void* payload, uint64_t payload_bytes, uint64_t count) {
+  if (sink == nullptr) return BITOSCOPE_CAPTURE_OVER;
+  if (const int status = gate(*sink); status != BITOSCOPE_OK) return status;
+  if (payload == nullptr && payload_bytes > 0) return failDelivery(*sink, "run chunk from null pointer", true);
+  if (sink->begunSamples) {
+    return failDelivery(*sink, "run chunk written while chunk from bitoscope_begin_samples() is not committed", true);
+  }
+  sink->written = true;
+  sink->waitingForRoom = true;
+  auto written = sink->ring->writeRuns(
+      sink->captureId,
+      RingChunk{sink->next, sink->rateMilliHz, sink->numChannels, count, plugin_ring::kRingEncodingChannelRuns},
+      std::span<const uint8_t>(static_cast<const uint8_t*>(payload), static_cast<size_t>(payload_bytes)), true);
+  sink->waitingForRoom = false;
+  if (!written) return ringError(*sink, written.error());
+  return delivered(*sink, count);
+}
+
 }
 
 void* beginSamples(bitoscope_sink* sink, uint64_t max_samples, bool wait, Room room) {
@@ -630,6 +648,14 @@ int bitoscope_write_samples_now(bitoscope_sink* sink, const void* samples, uint6
     return sdk::write(sink, samples, num_samples, false);
   } catch (...) {
     return overAfterThrow(sink, "bitoscope_write_samples_now()");
+  }
+}
+
+int bitoscope_write_runs(bitoscope_sink* sink, const void* payload, uint64_t payload_bytes, uint64_t num_samples) {
+  try {
+    return sdk::writeRuns(sink, payload, payload_bytes, num_samples);
+  } catch (...) {
+    return overAfterThrow(sink, "bitoscope_write_runs()");
   }
 }
 

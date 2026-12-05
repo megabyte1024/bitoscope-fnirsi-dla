@@ -4,6 +4,7 @@
 
 #include "usb_source.h"
 
+#include <algorithm>
 #include <format>
 #include <mutex>
 #include <new>
@@ -92,11 +93,11 @@ class UsbSource final : public DeviceSource {
       : declared_(declared.begin(), declared.end()), seams_(std::move(seams)) {
     auto bus = std::make_shared<SharedUsbBus>(seams_.bus);
     if (!seams_.devices) {
-      seams_.devices = [bus](std::span<const DeclaredUsbId> asked)
+      seams_.devices = [bus, memory = std::make_shared<UsbStringMemory>()](std::span<const DeclaredUsbId> asked)
           -> std::expected<std::vector<FoundUsbDevice>, std::string> {
         auto usb = bus->get();
         if (!usb) return std::unexpected(std::move(usb.error()));
-        return usbInventory(**usb, asked);
+        return usbInventory(**usb, asked, *memory);
       };
     }
     if (!seams_.check) {
@@ -111,7 +112,9 @@ class UsbSource final : public DeviceSource {
   std::expected<std::vector<SourceDevice>, std::string> find() override {
     std::vector<DeclaredUsbId> asked;
     for (const bitoscope_usb_id& id : declared_) {
-      asked.push_back(DeclaredUsbId{id.vendor_id, id.product_id, id.interface_number});
+      asked.push_back(DeclaredUsbId{id.vendor_id, id.product_id, id.interface_number,
+                                    id.manufacturer != nullptr ? id.manufacturer : "",
+                                    id.product != nullptr ? id.product : ""});
     }
     auto devices = seams_.devices(asked);
     if (!devices) return std::unexpected("USB devices could not be listed: " + devices.error());
@@ -128,7 +131,10 @@ class UsbSource final : public DeviceSource {
 
   std::unique_ptr<ChangeNotices> changeNotices() override {
     std::vector<UsbId> watched;
-    for (const bitoscope_usb_id& id : declared_) watched.push_back(UsbId{id.vendor_id, id.product_id});
+    for (const bitoscope_usb_id& id : declared_) {
+      const UsbId usb{id.vendor_id, id.product_id};
+      if (std::ranges::find(watched, usb) == watched.end()) watched.push_back(usb);
+    }
     return usbChangeNotices(seams_.changes ? seams_.changes() : makeSystemDeviceChangeSource(), std::move(watched));
   }
 
@@ -141,10 +147,15 @@ class UsbFinder final : public DeviceFinder {
  public:
   UsbFinder(std::span<const bitoscope_usb_id> ids, UsbSourceSeams seams, std::optional<std::string> invalid)
       : seams_(std::move(seams)), invalid_(std::move(invalid)) {
-    for (const bitoscope_usb_id& id : ids) names_.emplace_back(id.generic_name != nullptr ? id.generic_name : "");
+    for (const bitoscope_usb_id& id : ids) {
+      names_.push_back(OwnedStrings{id.generic_name != nullptr ? id.generic_name : "",
+                                    id.manufacturer != nullptr ? id.manufacturer : "",
+                                    id.product != nullptr ? id.product : ""});
+    }
     for (size_t i = 0; i < ids.size(); ++i) {
       ids_.push_back(bitoscope_usb_id{ids[i].vendor_id, ids[i].product_id, ids[i].interface_number,
-                                      names_[i].empty() ? nullptr : names_[i].c_str()});
+                                      orNull(names_[i].genericName), orNull(names_[i].manufacturer),
+                                      orNull(names_[i].product)});
     }
   }
 
@@ -163,7 +174,15 @@ class UsbFinder final : public DeviceFinder {
   std::span<const bitoscope_usb_id> ids() const { return ids_; }
 
  private:
-  std::vector<std::string> names_;
+  struct OwnedStrings {
+    std::string genericName;
+    std::string manufacturer;
+    std::string product;
+  };
+
+  static const char* orNull(const std::string& text) { return text.empty() ? nullptr : text.c_str(); }
+
+  std::vector<OwnedStrings> names_;
   std::vector<bitoscope_usb_id> ids_;
   UsbSourceSeams seams_;
   std::optional<std::string> invalid_;
@@ -231,7 +250,9 @@ Finder usbFinder(const std::vector<UsbId>& ids) {
   std::vector<bitoscope_usb_id> given;
   for (const UsbId& id : ids) {
     given.push_back(bitoscope_usb_id{id.vendorId, id.productId, id.interfaceNumber,
-                                     id.genericName.empty() ? nullptr : id.genericName.c_str()});
+                                     id.genericName.empty() ? nullptr : id.genericName.c_str(),
+                                     id.manufacturer.empty() ? nullptr : id.manufacturer.c_str(),
+                                     id.product.empty() ? nullptr : id.product.c_str()});
   }
   return Finder(bitoscope_usb_finder(given.data(), given.size()));
 }

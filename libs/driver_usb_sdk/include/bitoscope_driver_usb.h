@@ -27,6 +27,11 @@ typedef struct bitoscope_usb_id {
   uint16_t product_id;
   uint8_t interface_number; /* IMPLEMENT: the interface your driver claims */
   const char* generic_name; /* IMPLEMENT: optional: names a busy device never identified; NULL: display_name */
+  /* IMPLEMENT: Optional, for a USB id other products use too: the device's manufacturer and product strings, matched
+   * exactly (a trailing space counts). A device whose strings differ is not yours and is never listed; one whose
+   * strings cannot be read, or that reports none, is listed, and its availability check says why. NULL or "": any. */
+  const char* manufacturer;
+  const char* product;
 } bitoscope_usb_id;
 
 bitoscope_finder* bitoscope_usb_finder(const bitoscope_usb_id* ids, size_t num_ids);
@@ -94,12 +99,24 @@ typedef int (*bitoscope_usb_stop_fn)(void* user);
  * the capture (bitoscope_fail_capture() first). */
 typedef int (*bitoscope_usb_convert_fn)(void* user, const uint8_t* device_bytes, uint64_t num_units, uint8_t* samples);
 
+/* IMPLEMENT: Optional: for a device that packs its stream (no fixed bytes per sample). Called on the capture thread
+ * with every byte the endpoint gives, in order, instead of the SDK writing samples; it writes them itself
+ * (bitoscope_write_runs). Returns 0 to go on, nonzero when the capture is over or has failed. */
+typedef int (*bitoscope_usb_deliver_fn)(void* user, const uint8_t* bytes, uint64_t count);
+
 /* IMPLEMENT: Optional: called on the capture thread when a transfer of the sample endpoint ends with the endpoint
  * halted after the first data arrived. received_bytes: your device's bytes delivered before that transfer. Set
  * *valid_bytes to how many bytes at the start of that transfer are good (from your device's own count) and return
  * BITOSCOPE_OK: the stream keeps them, does not clear the halt, and goes on (one log line says where). Anything else,
  * or more bytes than a transfer holds, fails the capture as without this function. */
 typedef int (*bitoscope_usb_halted_fn)(void* user, uint64_t received_bytes, uint64_t* valid_bytes);
+
+/* IMPLEMENT: Optional: called on the capture thread when the stream is about to fail because no transfer completed
+ * for the silence limit. Write why your device stopped sending, if it knows (a fault it reports), as text into why
+ * (why_size bytes, ending with 0) and return BITOSCOPE_OK: the failure reason is then that text first, then "(no USB
+ * transfer for N ms)" (the reason has room for about 90 characters; the log keeps the SDK's full line). An
+ * empty text or any other return leaves the SDK's own reason. */
+typedef int (*bitoscope_usb_stalled_fn)(void* user, char* why, size_t why_size);
 
 /* IMPLEMENT: How bitoscope_stream_usb() streams your device's bulk IN endpoint into the sink. Fill it in (start
  * from all zeros); it is read during the call only. */
@@ -141,6 +158,17 @@ typedef struct bitoscope_usb_stream {
   const char* device_name; /* IMPLEMENT: names your device in messages ("DLA was disconnected"); NULL: "USB device" */
   bitoscope_usb_stop_fn stop; /* IMPLEMENT: NULL: nothing is called */
   bitoscope_usb_halted_fn halted; /* IMPLEMENT: NULL: an endpoint halt fails the capture */
+  /* IMPLEMENT: NULL: the SDK writes samples. Set: preroll_samples, convert, unit_* and lag_limit_bytes stay 0. */
+  bitoscope_usb_deliver_fn deliver;
+  bitoscope_usb_stalled_fn stalled; /* IMPLEMENT: NULL: a stall's reason is the SDK's alone */
+  /* IMPLEMENT: 1: when the host's ring is full, the stream waits for room instead of failing the capture; it reads no
+   * transfer meanwhile, so use it only when your device holds its data back while the host does not read (a device
+   * with a large buffer of its own). 0: a full ring fails the capture where it filled. */
+  int wait_for_room;
+  /* IMPLEMENT: with deliver, for a device that sends fewer bytes than its samples take (packed data): the most bytes
+   * per second its link carries. The automatic transfer size is then about 1 ms of it, so a stream that packs
+   * well fills its first transfer soon. 0: sized from the sample rate. */
+  uint64_t link_bytes_per_second;
 } bitoscope_usb_stream;
 
 #define bitoscope_stream_usb(sink, stream) bitoscope_stream_usb_sized((sink), (stream), sizeof(*(stream)))

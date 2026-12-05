@@ -52,6 +52,13 @@ class RoutedDeviceSystem final : public UsbDeviceSystem, public WchRoute {
     return chosen_->streamTransport(endpoint);
   }
   bool openedOnWch() const override { return wch_ != nullptr && chosen_ == wch_.get(); }
+  std::expected<std::vector<uint8_t>, std::string> descriptor(uint8_t type, uint8_t index,
+                                                              uint16_t language) const override {
+    if (!openedOnWch()) return std::unexpected(std::string("device is not on WCH driver"));
+    const auto* route = dynamic_cast<const WchRoute*>(wch_.get());
+    if (route == nullptr) return std::unexpected(std::string("WCH system reads no descriptor"));
+    return route->descriptor(type, index, language);
+  }
   UsbCall resetInEndpoint(uint8_t endpointAddress) override {
     if (!openedOnWch()) return UsbCall{UsbCallKind::notSupported, "device is not on WCH driver"};
     auto* route = dynamic_cast<WchRoute*>(chosen_);

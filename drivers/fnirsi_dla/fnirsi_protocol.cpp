@@ -16,6 +16,38 @@ std::string connectDescription(const McuVersion& version) {
 
 bool asksStreamStateOverControl(const McuVersion& version) { return version.own_firmware; }
 
+bool stopsOverControl(const McuVersion& version) { return version.own_firmware; }
+
+std::optional<uint16_t> parseFpgaRegisterReply(std::span<const uint8_t> reply) {
+  constexpr size_t kReplyBytes = 8;
+  constexpr uint8_t kAnswered = 0x01;
+  if (reply.size() < kReplyBytes || reply[0] != 0x0A ||
+      reply[1] != static_cast<uint8_t>(DirectCommand::kReadFpgaRegister) || reply[2] != kAnswered) {
+    return std::nullopt;
+  }
+  return static_cast<uint16_t>(reply[4] | reply[5] << 8);
+}
+
+bool packedCaptureCapable(const McuVersion& version, std::optional<uint16_t> design_id) {
+  constexpr int kPackedMinor = 42;
+  if (!version.own_firmware || !design_id || *design_id < kFirstPackedFpgaDesignId || *design_id > kOwnFpgaDesignId) {
+    return false;
+  }
+  return version.firmware_major > 0 || version.firmware_minor >= kPackedMinor;
+}
+
+std::optional<std::string> fpgaRefusal(const McuVersion& version, std::optional<uint16_t> design_id) {
+  constexpr int kOwnFpgaOnlyMinor = 43;
+  if (!version.own_firmware || (version.firmware_major == 0 && version.firmware_minor < kOwnFpgaOnlyMinor)) {
+    return std::nullopt;
+  }
+  if (design_id == kOwnFpgaDesignId) return std::nullopt;
+  return std::format("FPGA design id {} does not fit MCU firmware {}.{}, which drives project FPGA image only; "
+                     "install it with dla16_flash.py fpga",
+                     design_id ? std::format("{:#06x}", *design_id) : "not given", version.firmware_major,
+                     version.firmware_minor);
+}
+
 std::optional<McuVersion> parseMcuVersionReply(std::span<const uint8_t> reply) {
   constexpr uint8_t kNextStartApplication = 0x61;
   constexpr uint8_t kNextStartBootloader = 0x62;
@@ -39,6 +71,12 @@ std::optional<McuVersion> parseMcuVersionReply(std::span<const uint8_t> reply) {
                    std::equal(kOwnMark.begin(), kOwnMark.end(), reply.begin() + kOwnMarkAt);
   constexpr size_t kBusyAt = kOwnMarkAt + kOwnMark.size();
   v.busy = v.own_firmware && reply.size() > kBusyAt && reply[kBusyAt] != 0;
+  constexpr size_t kThresholdAt = kBusyAt + 1;
+  constexpr int32_t kMillivoltsPerCentivolt = 10;
+  if (v.own_firmware && reply.size() > kThresholdAt + 2 && reply[kThresholdAt] == 1) {
+    const auto centivolts = static_cast<int16_t>(reply[kThresholdAt + 1] | (reply[kThresholdAt + 2] << 8));
+    v.applied_threshold_millivolts = int32_t{centivolts} * kMillivoltsPerCentivolt;
+  }
   constexpr size_t kBootloaderMarkAt = kOwnMarkAt;
   v.bootloader_mark = reply.size() > kBootloaderMarkAt ? reply[kBootloaderMarkAt] : uint8_t{0};
   return v;

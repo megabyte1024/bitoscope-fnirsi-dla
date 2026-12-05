@@ -4,6 +4,7 @@
 
 #include "halt_crossing.h"
 
+#include <array>
 #include <format>
 
 #include "number_text.h"
@@ -29,6 +30,10 @@ std::string faultName(uint8_t fault) {
       return "USB took more packets than offered";
     case 6:
       return "no USB 3 link";
+    case 7:
+      return "FPGA sample buffer overflowed, samples lost";
+    case 8:
+      return "data from analyzer memory failed checksum, samples lost";
     default:
       return std::format("fault {}", fault);
   }
@@ -92,6 +97,34 @@ std::string faultText(const StreamHalt& state) {
   if (state.fault == 0) return {};
   return std::format("DLA data path stopped at device byte {}: {}", withThousands(state.faultAt),
                      faultName(state.fault));
+}
+
+std::string faultCause(const StreamHalt& state) { return state.fault == 0 ? std::string() : faultName(state.fault); }
+
+std::expected<void, std::string> stopOverControl(const ControlIn& control) {
+  constexpr uint8_t kReplyMark = 0x0A;
+  constexpr uint8_t kDone = 0x01;
+  std::array<uint8_t, kStreamStopReplyBytes> reply{};
+  const auto received = control(kVendorDeviceIn, kStreamStopCommand, reply);
+  if (!received) return std::unexpected("stop over control endpoint failed: " + received.error());
+  if (*received < 3 || reply[0] != kReplyMark || reply[1] != kStreamStopCommand || reply[2] != kDone) {
+    return std::unexpected(std::format("stop over control endpoint not confirmed ({} bytes)", *received));
+  }
+  return {};
+}
+
+std::expected<void, std::string> stopStreamOverControlFirst(
+    bool overControl, const std::function<std::expected<void, std::string>()>& controlStop,
+    const std::function<std::expected<void, std::string>()>& framedStop) {
+  std::string controlFailure;
+  if (overControl) {
+    const auto viaControl = controlStop();
+    if (viaControl) return {};
+    controlFailure = viaControl.error();
+  }
+  const auto viaFrame = framedStop();
+  if (viaFrame || controlFailure.empty()) return viaFrame;
+  return std::unexpected(controlFailure + "; " + viaFrame.error());
 }
 
 std::expected<std::vector<uint8_t>, std::string> askStreamStateOverControl(const ControlIn& control) {

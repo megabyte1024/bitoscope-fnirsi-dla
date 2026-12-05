@@ -85,6 +85,7 @@ class WchDeviceSystem final : public UsbDeviceSystem, public WchRoute, private W
     }
     if (const uint32_t error = port_->open(listed_[listed].devicePath); error != 0) return callOf(error);
     open_ = true;
+    opened_ = listed;
     driverTimeoutMs_.reset();
     if (const UsbCall exclusive = setting(wchSetExclusiveRequest(true)); exclusive.kind != UsbCallKind::ok) {
       close();
@@ -107,6 +108,14 @@ class WchDeviceSystem final : public UsbDeviceSystem, public WchRoute, private W
   UsbLinkSpeed speed() override { return speed_; }
 
   bool openedOnWch() const override { return true; }
+
+  std::expected<std::vector<uint8_t>, std::string> descriptor(uint8_t type, uint8_t index,
+                                                              uint16_t language) const override {
+    if (!open_ || opened_ >= listed_.size() || !listed_[opened_].descriptor) {
+      return std::unexpected(std::string("descriptor not read"));
+    }
+    return listed_[opened_].descriptor(type, index, language);
+  }
 
   UsbCall bulk(uint8_t endpoint, std::span<uint8_t> data, uint32_t timeoutMs) override {
     const std::lock_guard lock(commandMutex_);
@@ -249,6 +258,7 @@ class WchDeviceSystem final : public UsbDeviceSystem, public WchRoute, private W
   std::mutex commandMutex_;
   bool streaming_ = false;
   bool open_ = false;
+  size_t opened_ = 0;
   bool stranded_ = false;
 };
 

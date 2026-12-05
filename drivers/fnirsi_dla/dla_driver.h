@@ -8,6 +8,7 @@
 #include <expected>
 #include <functional>
 #include <memory>
+#include <span>
 #include <string>
 #include <string_view>
 
@@ -39,7 +40,8 @@ class DlaUsb {
   virtual std::expected<OpenedDla, bitoscope::plugin::DeviceFailure> open(const bitoscope::plugin::FoundDevice& unit) = 0;
 };
 
-std::unique_ptr<DlaUsb> makeDlaUsb();
+std::unique_ptr<DlaUsb> makeDlaUsb(bool keep_identified_unit_open = false);
+bool drivesOneDevice(std::span<const char* const> args);
 
 inline constexpr std::chrono::milliseconds kOpenRetryDelay{3000};
 
