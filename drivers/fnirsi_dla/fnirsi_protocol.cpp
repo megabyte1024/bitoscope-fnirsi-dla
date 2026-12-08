@@ -28,20 +28,24 @@ std::optional<uint16_t> parseFpgaRegisterReply(std::span<const uint8_t> reply) {
   return static_cast<uint16_t>(reply[4] | reply[5] << 8);
 }
 
+static bool projectFpgaDesign(std::optional<uint16_t> design_id) {
+  return design_id && *design_id >= kFirstPackedFpgaDesignId && *design_id <= kOwnFpgaDesignId;
+}
+
 bool packedCaptureCapable(const McuVersion& version, std::optional<uint16_t> design_id) {
   constexpr int kPackedMinor = 42;
-  if (!version.own_firmware || !design_id || *design_id < kFirstPackedFpgaDesignId || *design_id > kOwnFpgaDesignId) {
-    return false;
-  }
+  if (!version.own_firmware || !projectFpgaDesign(design_id)) return false;
   return version.firmware_major > 0 || version.firmware_minor >= kPackedMinor;
 }
+
+bool fpgaHasSignalGenerator(std::optional<uint16_t> design_id) { return design_id != kFpgaDesignWithoutGenerator; }
 
 std::optional<std::string> fpgaRefusal(const McuVersion& version, std::optional<uint16_t> design_id) {
   constexpr int kOwnFpgaOnlyMinor = 43;
   if (!version.own_firmware || (version.firmware_major == 0 && version.firmware_minor < kOwnFpgaOnlyMinor)) {
     return std::nullopt;
   }
-  if (design_id == kOwnFpgaDesignId) return std::nullopt;
+  if (projectFpgaDesign(design_id)) return std::nullopt;
   return std::format("FPGA design id {} does not fit MCU firmware {}.{}, which drives project FPGA image only; "
                      "install it with dla16_flash.py fpga",
                      design_id ? std::format("{:#06x}", *design_id) : "not given", version.firmware_major,

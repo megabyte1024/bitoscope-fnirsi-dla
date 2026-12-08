@@ -176,8 +176,8 @@ constexpr std::array<uint8_t, kSimpleTriggerSize> buildSimpleTrigger(
 constexpr std::array<uint8_t, kSimpleTriggerSize> buildPackedStart(uint32_t channel_mask) {
   constexpr size_t kPackedByte = 3;
   auto p = buildSimpleTrigger(channel_mask);
-  constexpr uint8_t kPackedShortForm = 0x03;
-  p[kPackedByte] = kPackedShortForm;
+  constexpr uint8_t kPackedShortFormLagMask = 0x07;
+  p[kPackedByte] = kPackedShortFormLagMask;
   return p;
 }
 

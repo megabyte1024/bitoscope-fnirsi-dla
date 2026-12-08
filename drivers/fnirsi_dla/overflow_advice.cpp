@@ -15,13 +15,13 @@ namespace fnirsi {
 
 namespace {
 
-constexpr uint64_t kMillisecondsPerSecond = 1000;
-
 bool signalsTooBusy(const OverflowFacts& facts) {
   if (!facts.packed) return false;
-  if (facts.millisecondsToLastDelivery == 0) return true;
-  const uint64_t made = facts.deliveredBytes + kAnalyzerMemoryDataBytes;
-  return made * kMillisecondsPerSecond >= kSustainedPackedBytesPerSecond * facts.millisecondsToLastDelivery;
+  if (facts.deliveredSamples == 0) return true;
+  const double packedBytesPerSecond =
+      static_cast<double>(facts.deliveredBytes) * static_cast<double>(facts.rateHz) /
+      static_cast<double>(facts.deliveredSamples);
+  return packedBytesPerSecond >= static_cast<double>(kPackedBytesPerSecondAnalyzerMemoryCarries);
 }
 
 }

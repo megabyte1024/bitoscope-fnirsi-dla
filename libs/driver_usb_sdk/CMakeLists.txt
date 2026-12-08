@@ -26,6 +26,7 @@ add_library(bitoscope_driver_usb STATIC
     src/usb_checks.cpp
     src/usb_device.cpp
     src/libusb_bus.cpp
+    src/libusb_context.cpp
     src/libusb_stream_transport.cpp
 )
 target_include_directories(bitoscope_driver_usb PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)

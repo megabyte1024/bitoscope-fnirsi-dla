@@ -28,6 +28,7 @@ class PackedStream {
 
  private:
   static constexpr uint32_t kMaxLanes = 16;
+  static constexpr uint32_t kLagSteps = 16;
 
   struct Lane {
     uint8_t current = 0;
@@ -44,8 +45,26 @@ class PackedStream {
   std::expected<void, std::string> word(uint32_t value, const RunChunkFn& emit);
   std::expected<size_t, std::string> wholeRecords(std::span<const uint8_t> bytes, const RunChunkFn& emit);
   size_t recordsByLane(std::span<const uint8_t> bytes);
+  size_t lagRecordsByLane(std::span<const uint8_t> bytes);
+  uint8_t* lagRow(uint32_t l);
+  bool fillLagRow(uint32_t l, std::span<const uint32_t> named, uint32_t steps);
+  bool lagOneNamesOnlyChanges(uint32_t l, std::span<const uint32_t> named) const;
+  uint32_t encodeLagOneLane(uint32_t l, std::span<const uint32_t> named, uint32_t steps);
+  std::optional<uint32_t> encodeLagRow(uint32_t l, uint32_t steps);
   void encodeChanges(Lane& lane, std::span<const uint32_t> changes);
-  std::expected<void, std::string> shortRecord(uint32_t value);
+  void encodeConsecutive(Lane& lane, const uint8_t* values, size_t count);
+  std::optional<size_t> uniformBatch(std::span<const uint8_t> bytes, uint32_t max_records);
+  std::expected<void, std::string> shortRecord(uint32_t value, const RunChunkFn& emit);
+  std::expected<void, std::string> quietSteps(uint64_t steps, const RunChunkFn& emit);
+  std::expected<void, std::string> stepChanged(uint32_t mask, const uint8_t* values);
+  std::expected<void, std::string> lagStep(uint32_t mask, const uint8_t* values);
+  uint64_t periodicFill(uint64_t steps);
+  std::optional<uint32_t> fillLane(uint32_t l, uint32_t count);
+  void encodePeriodic(Lane& lane, const std::array<uint8_t, kLagSteps>& pattern, uint32_t lag, uint32_t count,
+                      uint32_t* changes);
+  std::expected<void, std::string> setLag(uint32_t record);
+  bool lagMode() const { return lag_mode_.value_or(false); }
+  bool shortForm() const { return short_form_.value_or(false); }
   uint32_t headerQuiet(uint32_t value) const;
   void quiet(uint64_t steps);
   void closeHeld(Lane& lane);
@@ -80,10 +99,17 @@ class PackedStream {
   size_t record_size_ = 0;
   std::vector<uint8_t> payload_;
   std::vector<uint32_t> changes_;
+  std::vector<uint8_t> rows_;
   std::vector<uint8_t> encoded_;
   std::vector<uint8_t> literal_bytes_;
+  std::vector<uint8_t> lag_rows_;
   bool over_ = false;
   std::optional<bool> short_form_;
+  std::optional<bool> lag_mode_;
+  std::array<std::array<uint8_t, kLagSteps>, kMaxLanes> lag_history_{};
+  std::array<uint32_t, kMaxLanes> lag_code_{};
+  uint32_t lag_at_ = 0;
+  uint32_t lag_still_ = kLagSteps;
 };
 
 }

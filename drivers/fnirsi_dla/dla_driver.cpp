@@ -110,7 +110,9 @@ std::expected<void, plugin::DeviceFailure> DlaDriver::identify(const plugin::Fou
   if (auto added = device.add(dlaAnalyzerInfo(identity->packed_capable)); !added) {
     return refused(std::move(added.error()));
   }
-  if (auto added = device.add(dlaGeneratorInfo()); !added) return refused(std::move(added.error()));
+  if (identity->signal_generator) {
+    if (auto added = device.add(dlaGeneratorInfo()); !added) return refused(std::move(added.error()));
+  }
   if (auto added = device.add(firmwareUpdateFacetInfo(false, device_name)); !added) {
     return refused(std::move(added.error()));
   }

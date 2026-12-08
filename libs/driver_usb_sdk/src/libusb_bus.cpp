@@ -8,12 +8,15 @@
 
 #include <array>
 #include <cstddef>
+#include <format>
+#include <memory>
 #include <optional>
 #include <string>
 #include <span>
 #include <utility>
 #include <vector>
 
+#include "libusb_context.h"
 #include "libusb_stream_transport.h"
 #include "usb_checks.h"
 
@@ -40,13 +43,10 @@ std::optional<UsbDeviceRecord> recordOf(libusb_device* device) {
 
 class LibusbBus : public UsbBus {
  public:
-  explicit LibusbBus(libusb_context* context) : context_(context) {}
+  explicit LibusbBus(std::shared_ptr<libusb_context> context) : shared_(std::move(context)), context_(shared_.get()) {}
   LibusbBus(const LibusbBus&) = delete;
   LibusbBus& operator=(const LibusbBus&) = delete;
-  ~LibusbBus() override {
-    releaseList();
-    libusb_exit(context_);
-  }
+  ~LibusbBus() override { releaseList(); }
 
   std::expected<std::vector<UsbDeviceRecord>, std::string> enumerate() override {
     releaseList();
@@ -125,6 +125,7 @@ class LibusbBus : public UsbBus {
     count_ = 0;
   }
 
+  std::shared_ptr<libusb_context> shared_;
   libusb_context* context_ = nullptr;
   libusb_device** list_ = nullptr;
   size_t count_ = 0;
@@ -133,13 +134,13 @@ class LibusbBus : public UsbBus {
 
 class LibusbDeviceSystem final : public UsbDeviceSystem {
  public:
-  explicit LibusbDeviceSystem(libusb_context* context) : context_(context) {}
+  explicit LibusbDeviceSystem(std::shared_ptr<libusb_context> context)
+      : shared_(std::move(context)), context_(shared_.get()) {}
   LibusbDeviceSystem(const LibusbDeviceSystem&) = delete;
   LibusbDeviceSystem& operator=(const LibusbDeviceSystem&) = delete;
   ~LibusbDeviceSystem() override {
     releaseList();
     close();
-    libusb_exit(context_);
   }
 
   std::expected<std::vector<UsbDeviceRecord>, UsbCall> list() override {
@@ -220,6 +221,7 @@ class LibusbDeviceSystem final : public UsbDeviceSystem {
     listed_.clear();
   }
 
+  std::shared_ptr<libusb_context> shared_;
   libusb_context* context_ = nullptr;
   libusb_device** list_ = nullptr;
   std::vector<libusb_device*> listed_;
@@ -286,17 +288,15 @@ ExclusiveOpenResult exclusiveOpenResultOf(int libusbOpenResult) {
 }
 
 std::expected<std::unique_ptr<UsbBus>, std::string> makeLibusbBus() {
-  libusb_context* context = nullptr;
-  if (const int result = libusb_init(&context); result != LIBUSB_SUCCESS) {
-    return std::unexpected(std::string("USB initialisation failed: ") + libusb_error_name(result));
-  }
-  return std::make_unique<LibusbBus>(context);
+  auto context = processLibusbContexts().acquire();
+  if (!context) return std::unexpected(std::format("USB initialization failed: {}", libusb_error_name(context.error())));
+  return std::make_unique<LibusbBus>(std::move(*context));
 }
 
 std::expected<std::unique_ptr<UsbDeviceSystem>, UsbCall> makeLibusbDeviceSystem() {
-  libusb_context* context = nullptr;
-  if (const int result = libusb_init(&context); result != LIBUSB_SUCCESS) return std::unexpected(usbCallOf(result));
-  return std::make_unique<LibusbDeviceSystem>(context);
+  auto context = processLibusbContexts().acquire();
+  if (!context) return std::unexpected(usbCallOf(context.error()));
+  return std::make_unique<LibusbDeviceSystem>(std::move(*context));
 }
 
 }

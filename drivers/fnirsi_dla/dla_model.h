@@ -29,6 +29,7 @@ struct DlaIdentity {
   std::string device_name;
   DlaUsbDriver usb_driver = DlaUsbDriver::unnamed;
   bool packed_capable = false;
+  bool signal_generator = true;
 };
 inline constexpr DlaModel kDla16Plus{"DL16", "FNIRSI DLA-16 Plus", true};
 inline constexpr DlaModel kDla32Plus{"DL32", "FNIRSI DLA-32 Plus", false};

@@ -43,7 +43,8 @@ enum class DirectCommand : uint8_t {
 
 inline constexpr uint16_t kFpgaDesignIdRegister = 0xE1;
 inline constexpr uint16_t kFirstPackedFpgaDesignId = 0x0001;
-inline constexpr uint16_t kOwnFpgaDesignId = 0x0001;
+inline constexpr uint16_t kOwnFpgaDesignId = 0x0003;
+inline constexpr uint16_t kFpgaDesignWithoutGenerator = 0x0002;
 
 constexpr std::array<uint8_t, kDirectCommandSize> buildDirectCommand(
     DirectCommand cmd, std::span<const uint8_t> payload = {});
@@ -73,6 +74,8 @@ bool stopsOverControl(const McuVersion& version);
 std::optional<uint16_t> parseFpgaRegisterReply(std::span<const uint8_t> reply);
 
 bool packedCaptureCapable(const McuVersion& version, std::optional<uint16_t> design_id);
+
+bool fpgaHasSignalGenerator(std::optional<uint16_t> design_id);
 
 std::optional<std::string> fpgaRefusal(const McuVersion& version, std::optional<uint16_t> design_id);
 

@@ -8,7 +8,6 @@
 #include <array>
 #include <atomic>
 #include <bit>
-#include <chrono>
 #include <format>
 #include <string_view>
 #include <utility>
@@ -197,15 +196,14 @@ std::expected<void, std::string> DlaAnalyzer::stopDevice() {
 
 std::expected<void, std::string> DlaAnalyzer::capture(const bitoscope::plugin::Capture&,
                                                       bitoscope::plugin::Sink& sink) {
-  const auto started = std::chrono::steady_clock::now();
   std::atomic<uint64_t> delivered_bytes{0};
-  std::atomic<int64_t> last_delivery_ms{0};
+  std::atomic<uint64_t> delivered_samples{0};
   std::atomic<bool> overflow_cause_given{false};
   const OverflowFacts facts_now{packed_, capture_rate_hz_, capture_inputs_, 0, 0};
   const auto advice = [&] {
     OverflowFacts facts = facts_now;
     facts.deliveredBytes = delivered_bytes.load();
-    facts.millisecondsToLastDelivery = static_cast<uint64_t>(last_delivery_ms.load());
+    facts.deliveredSamples = delivered_samples.load();
     return overflowAdvice(facts);
   };
   device_->setOverflowCause([&] {
@@ -215,13 +213,12 @@ std::expected<void, std::string> DlaAnalyzer::capture(const bitoscope::plugin::C
   if (packed_) {
     auto packed = PackedStream::create(packed_lanes_, packed_kept_, sink.slotBytes(), packed_skip_steps_);
     if (!packed) return std::unexpected(packed.error());
-    const RunChunkFn write = [&sink](std::span<const uint8_t> payload, uint64_t samples) {
+    const RunChunkFn write = [&sink, &delivered_samples](std::span<const uint8_t> payload, uint64_t samples) {
+      delivered_samples += samples;
       return sink.writeRuns(payload, samples);
     };
-    stream_.deliver = [&packed, &write, &delivered_bytes, &last_delivery_ms, started](std::span<const uint8_t> bytes) -> std::expected<bool, std::string> {
+    stream_.deliver = [&packed, &write, &delivered_bytes](std::span<const uint8_t> bytes) -> std::expected<bool, std::string> {
       delivered_bytes += bytes.size();
-      last_delivery_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started)
-                             .count();
       return packed->feed(bytes, write);
     };
     stream_.linkBytesPerSecond = kLinkBytesPerSecond;

@@ -37,6 +37,7 @@ struct ConnectInfo {
   McuVersion mcu_version;
   DeviceData device_data;
   bool packed_capable = false;
+  bool signal_generator = true;
   std::optional<std::string> fpga_refusal{};
 };
 

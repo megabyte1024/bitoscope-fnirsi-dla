@@ -4,6 +4,7 @@
 
 #include "dla_signal_generator.h"
 
+#include <format>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -83,6 +84,11 @@ std::expected<std::optional<bitoscope::plugin::SquareWave>, std::string> DlaSign
   auto square = bitoscope::plugin::decodeSquareWave(waveform.params);
   if (!square) return std::unexpected("malformed SquareWaveParams payload: " + square.error());
   if (square->frequencyMilliHz % 1000 != 0) return std::unexpected("frequency must be whole number of Hz");
+  const uint64_t hz = square->frequencyMilliHz / 1000;
+  if (hz < kMinPwmFrequencyHz || hz > kMaxPwmFrequencyHz) {
+    return std::unexpected(
+        std::format("frequency must be {} Hz to {} MHz", kMinPwmFrequencyHz, kMaxPwmFrequencyHz / 1'000'000));
+  }
   return std::optional<bitoscope::plugin::SquareWave>(*square);
 }
 

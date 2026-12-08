@@ -155,7 +155,7 @@ std::expected<DlaIdentity, plugin::DeviceFailure> FnirsiDevice::readIdentityAt(c
   }
   if (!info) return std::unexpected(otherFailure(info.error()));
   return DlaIdentity{!info->mcu_version.application_running, info->device_data.device_name, usb_driver_,
-                     info->packed_capable};
+                     info->packed_capable, info->signal_generator};
 }
 
 std::expected<ConnectInfo, std::string> FnirsiDevice::identify() {
@@ -196,6 +196,7 @@ std::expected<ConnectInfo, std::string> FnirsiDevice::identify() {
     } else {
       design = parseFpgaRegisterReply(*reply);
       info.packed_capable = packedCaptureCapable(*mcu, design);
+      info.signal_generator = fpgaHasSignalGenerator(design);
       bitoscope_log(BITOSCOPE_LOG_INFO, "FPGA design id %s: packed capture %s",
                     design ? std::format("{:#06x}", *design).c_str() : "not given",
                     info.packed_capable ? "available" : "not available");

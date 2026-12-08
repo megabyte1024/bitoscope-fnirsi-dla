@@ -21,7 +21,7 @@
 
 namespace fnirsi {
 
-inline constexpr std::string_view kDlaDriverVersion = "0.5.0";
+inline constexpr std::string_view kDlaDriverVersion = "0.5.1";
 
 struct OpenedDla {
   std::shared_ptr<SampleStreamDevice> device;

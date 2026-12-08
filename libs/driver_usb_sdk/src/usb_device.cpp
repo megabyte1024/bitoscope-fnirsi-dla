@@ -91,7 +91,7 @@ std::expected<std::unique_ptr<OpenedUsbDevice>, UsbOpenFailure> openUsbDevice(co
                                                                               const UsbDeviceSystemFactory& factory,
                                                                               const UsbPlatformRules& rules) {
   auto made = factory();
-  if (!made) return std::unexpected(refused(UsbRefusal::other, "USB initialisation failed", made.error()));
+  if (!made) return std::unexpected(refused(UsbRefusal::other, "USB initialization failed", made.error()));
   std::unique_ptr<UsbDeviceSystem> system = std::move(*made);
   const auto listed = system->list();
   if (!listed) return std::unexpected(refused(UsbRefusal::other, "listing USB devices failed", listed.error()));
