@@ -28,6 +28,7 @@ class UpdateTransport {
   virtual void clearHalts() = 0;
   virtual void close() = 0;
   virtual std::expected<void, std::string> reopen() = 0;
+  [[nodiscard]] virtual std::string deviceId() const = 0;
 };
 
 }

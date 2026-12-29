@@ -5,6 +5,7 @@
 #include "plugin_version.h"
 
 #include <cstddef>
+#include <format>
 #include <limits>
 
 namespace bitoscope::ipc {
@@ -38,7 +39,7 @@ std::expected<uint32_t, std::string> parseNumber(std::string_view text, std::siz
     while (pos < text.size() && isDigit(text[pos])) {
         value = value * 10 + static_cast<uint64_t>(text[pos] - '0');
         if (value > std::numeric_limits<uint32_t>::max()) {
-            return std::unexpected(refusal(text, std::string(name) + " number is above 4294967295"));
+            return std::unexpected(refusal(text, std::format("{} number is above 4294967295", name)));
         }
         ++pos;
     }
@@ -46,7 +47,7 @@ std::expected<uint32_t, std::string> parseNumber(std::string_view text, std::siz
         return std::unexpected(refusal(text, "needs three numbers"));
     }
     if (text[begin] == '0' && pos - begin > 1) {
-        return std::unexpected(refusal(text, std::string(name) + " number has leading zeros"));
+        return std::unexpected(refusal(text, std::format("{} number has leading zeros", name)));
     }
     return static_cast<uint32_t>(value);
 }

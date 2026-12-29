@@ -20,6 +20,7 @@ class WchRoute {
  public:
   virtual ~WchRoute() = default;
   virtual bool openedOnWch() const = 0;
+  virtual bool keepsRequest() { return false; }
   virtual bitoscope::plugin_c_sdk::UsbCall resetInEndpoint(uint8_t endpointAddress) = 0;
   virtual std::expected<std::vector<uint8_t>, std::string> descriptor([[maybe_unused]] uint8_t type,
                                                                       [[maybe_unused]] uint8_t index,
@@ -30,10 +31,9 @@ class WchRoute {
 
 bool openedOnWch(const bitoscope::plugin::UsbDevice& device);
 
-std::expected<UsbFingerprint, std::string> openedWchFingerprint(const bitoscope::plugin::UsbDevice& device);
+bool keepsRequest(const bitoscope::plugin::UsbDevice& device);
 
-std::expected<void, std::string> resetWchInEndpoint(const bitoscope::plugin::UsbDevice& device,
-                                                    uint8_t endpointAddress);
+std::expected<UsbFingerprint, std::string> openedWchFingerprint(const bitoscope::plugin::UsbDevice& device);
 
 std::optional<bitoscope::plugin_c_sdk::ExclusiveOpenResult> namedWchAnswer(
     std::optional<bitoscope::plugin_c_sdk::ExclusiveOpenResult> answer);

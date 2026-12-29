@@ -21,12 +21,20 @@
 #include "frame_output.h"
 #include "ipc_byte_stream.h"
 #include "ipc_protocol_version.h"
+#include "ipc_time_limits.h"
 
 namespace bitoscope::plugin_c_sdk {
 
 inline constexpr std::chrono::milliseconds kBusyRetryDelay{200};
 inline constexpr std::chrono::milliseconds kReenumerationPoll{100};
 inline constexpr std::chrono::milliseconds kReenumerationLimit{4000};
+inline constexpr std::chrono::milliseconds kFirstAnswerLimit{300};
+inline constexpr std::chrono::milliseconds kRestOfListTakes{10'000};
+inline constexpr std::chrono::milliseconds kListAnswerLimit = ipc::kStartLimit - kRestOfListTakes;
+
+static_assert(ipc::kStartLimit == std::chrono::milliseconds(BITOSCOPE_START_LIMIT_MS));
+static_assert(ipc::kAnswerLimit == std::chrono::milliseconds(BITOSCOPE_ANSWER_LIMIT_MS));
+static_assert(BITOSCOPE_STOP_LIMIT_MS < BITOSCOPE_ANSWER_LIMIT_MS);
 
 using RetrySleep = std::function<void(std::chrono::milliseconds delay)>;
 using DeviceSourceFactory = std::function<std::unique_ptr<DeviceSource>(const bitoscope_driver& driver,
@@ -40,6 +48,9 @@ struct DriverRunOptions {
   RetrySleep sleep;
   WatchClock* clock = nullptr;
   WatchTiming watchTiming;
+  std::chrono::milliseconds firstAnswerLimit = kFirstAnswerLimit;
+  std::chrono::milliseconds listAnswerLimit = kListAnswerLimit;
+  std::function<void(int exit)> endProcess;
 };
 
 std::expected<void, std::string> checkDriverDescription(const bitoscope_driver& driver);

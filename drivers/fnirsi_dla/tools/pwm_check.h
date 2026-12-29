@@ -22,10 +22,8 @@ namespace fnirsi::tools {
 inline constexpr uint32_t kChannelMajorPackedEncoding = 1;
 
 inline constexpr uint64_t kMaxShapeDen = uint64_t{1} << 32;
-// WHY: Literal copy of SampleEncoding::ChannelMajorPacked so checker needs no host header; soak tool asserts it.
 inline constexpr uint64_t kMaxShapeNum = uint64_t{1} << 62;
 
-// WHY: Phase arithmetic multiplies small sample counts by den and must stay far inside 64 bits.
 struct PwmShape {
   uint64_t period_num = 0;
   uint64_t high_num = 0;
@@ -53,7 +51,7 @@ using EdgeObserver = std::function<void(uint32_t channel, uint64_t sample, bool 
 
 enum class RunReference {
   Shape,
-  FirstRun,  // WHY: Runs on worker threads, so an exception escaping it would terminate the process: it must not throw.
+  FirstRun,
 };
 
 struct PwmCheckConfig {
@@ -166,4 +164,4 @@ class PwmStreamChecker {
   std::unique_ptr<Impl> impl_;
 };
 
-}  // WHY: Called from any thread while chunks are checked, for progress lines.
+}

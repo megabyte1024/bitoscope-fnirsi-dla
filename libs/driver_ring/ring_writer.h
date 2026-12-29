@@ -4,8 +4,6 @@
 
 #pragma once
 
-// WHY: Order: beginCapture() BEFORE the capture's thread starts; join that thread BEFORE endCapture() unmaps the ring.
-
 #include <condition_variable>
 #include <cstdint>
 #include <expected>
@@ -90,12 +88,11 @@ class CaptureRing {
 
  private:
   mutable std::mutex mutex_;
-  // WHY: writer_ is written only on the command thread, which therefore may read it without mutex_.
   std::unique_ptr<RingWriter> writer_;
   const RingWriter* begun_on_ = nullptr;
   std::vector<std::unique_ptr<RingWriter>> retired_;
 
-  void startFlushTimer(uint32_t flush_after_ms);
+  void tryToStartFlushTimer(uint32_t flush_after_ms);
   void stopFlushTimer();
   void runFlushTimer(uint32_t flush_after_ms);
   std::thread flush_timer_;

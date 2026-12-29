@@ -2,9 +2,11 @@
 
 add_library(bitoscope_plugin_c_sdk STATIC
     src/common_api.cpp
+    src/common_cpp_api.cpp
     src/declared_abbreviations.cpp
     src/facet_values.cpp
     src/frame_output.cpp
+    src/host_end.cpp
     src/plugin_session.cpp
     src/private_stdio.cpp
 )

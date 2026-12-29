@@ -12,12 +12,18 @@ struct LaAcquisitionInfo {
   rateCeilingsMilliHz @3 :List(UInt64);
   defaultSampleRateMilliHz @4 :UInt64;
   channelPresets @5 :List(ChannelPreset);
+  rateGroups @6 :List(RateGroup);
 }
 
 struct ChannelPreset {
   channel @0 :UInt32;
   name @1 :Text;
   colorId @2 :Text;
+}
+
+struct RateGroup {
+  channelMask @0 :UInt32;
+  rateCeilingMilliHz @1 :UInt64;
 }
 
 enum AcquisitionMode {
@@ -39,7 +45,6 @@ struct LaAcquisitionCommand {
     none @0 :Void;
     start @1 :StartCapture;
     stop @2 :Void;
-    # WHY: Union member @3 (configure) was removed and is never reused: older peers still send it and it is refused.
   }
 }
 

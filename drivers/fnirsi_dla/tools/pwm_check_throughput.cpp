@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <format>
 #include <span>
 #include <string>
 #include <string_view>
@@ -22,9 +23,11 @@ namespace tools = fnirsi::tools;
 namespace synth = fnirsi::tools::synth;
 
 constexpr uint64_t kRateHz = 1'000'000'000;
-constexpr uint64_t kPeriodSamples = 10'000'000;  // WHY: 10 ms holds whole periods of all four PWMs, so replayed laps join without an edge shift.
+constexpr uint64_t kPeriodSamples = 10'000'000;
 constexpr uint64_t kTargetBufferBytes = 250'000'000;
 constexpr uint64_t kMilliHz[4] = {1'300'000, 2'100'000, 3'700'000, 5'300'000};
+static_assert(std::ranges::all_of(kMilliHz, [](uint64_t f) { return f * kPeriodSamples % (kRateHz * 1000) == 0; }),
+              "replayed laps must join without edge shift");
 constexpr uint32_t kDuty[4] = {25, 50, 75, 40};
 
 struct Result {
@@ -77,12 +80,12 @@ Result measure(const std::vector<uint8_t>& buffer, uint32_t n, uint32_t workers,
   r.clean = report.clean();
   uint64_t edges = 0;
   for (const auto& c : report.channels) edges += c.edges;
-  r.detail = std::to_string(edges) + " edges";
+  r.detail = std::format("{} edges", edges);
   if (!r.clean) {
     for (const auto& c : report.channels) {
-      if (auto d = c.firstDeviation()) r.detail += "; " + tools::describe(*d, c.shape, 1, 1);
+      if (auto d = c.firstDeviation()) r.detail += std::format("; {}", tools::describe(*d, c.shape, 1, 1));
     }
-    if (report.stream_error) r.detail += "; " + report.stream_error->message;
+    if (report.stream_error) r.detail += std::format("; {}", report.stream_error->message);
   }
   return r;
 }
@@ -106,7 +109,7 @@ int main(int argc, char** argv) {
   std::printf("%8s %8s %10s %12s %12s %8s  %s\n", "channels", "workers", "chunk", "payload MB/s", "Gbit/s",
               "clean", "stream");
   bool all_clean = true;
-  for (const uint32_t n : {2u, 4u, 8u, 16u}) {
+  for (const uint32_t n : {2u, 4u, 8u, 16u, 32u}) {
     const uint64_t bytes_per_period = kPeriodSamples / 8 * n;
     const uint64_t periods = std::max<uint64_t>(1, kTargetBufferBytes / bytes_per_period);
     const uint64_t length = periods * kPeriodSamples;

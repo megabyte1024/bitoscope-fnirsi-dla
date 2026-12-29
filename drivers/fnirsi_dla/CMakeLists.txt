@@ -2,31 +2,32 @@
 
 find_package(Threads REQUIRED)
 
+add_library(fnirsi_crc32 STATIC crc32.cpp)
+target_include_directories(fnirsi_crc32 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_features(fnirsi_crc32 PUBLIC cxx_std_23)
+bitoscope_enable_warnings(fnirsi_crc32)
+
 add_library(fnirsi_protocol STATIC fnirsi_protocol.cpp)
+target_link_libraries(fnirsi_protocol PUBLIC fnirsi_crc32)
 target_include_directories(fnirsi_protocol PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_features(fnirsi_protocol PUBLIC cxx_std_23)
 bitoscope_enable_warnings(fnirsi_protocol)
 
-add_library(fnirsi_halt_crossing STATIC halt_crossing.cpp)
-target_include_directories(fnirsi_halt_crossing PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(fnirsi_halt_crossing PRIVATE fnirsi_number_text)
-target_compile_features(fnirsi_halt_crossing PUBLIC cxx_std_23)
-bitoscope_enable_warnings(fnirsi_halt_crossing)
-
-add_library(fnirsi_number_text STATIC number_text.cpp)
-target_include_directories(fnirsi_number_text PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_compile_features(fnirsi_number_text PUBLIC cxx_std_23)
-bitoscope_enable_warnings(fnirsi_number_text)
+add_library(fnirsi_stream_state STATIC stream_state.cpp)
+target_include_directories(fnirsi_stream_state PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(fnirsi_stream_state PRIVATE bitoscope_display_text)
+target_compile_features(fnirsi_stream_state PUBLIC cxx_std_23)
+bitoscope_enable_warnings(fnirsi_stream_state)
 
 add_library(fnirsi_firmware_file STATIC firmware_file.cpp firmware_parts.cpp sha256.cpp)
 target_include_directories(fnirsi_firmware_file PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(fnirsi_firmware_file PRIVATE fnirsi_number_text)
+target_link_libraries(fnirsi_firmware_file PRIVATE bitoscope_display_text fnirsi_crc32)
 target_compile_features(fnirsi_firmware_file PUBLIC cxx_std_23)
 bitoscope_enable_warnings(fnirsi_firmware_file)
 
-add_library(fnirsi_firmware_flasher STATIC firmware_flasher.cpp own_boot_update.cpp)
+add_library(fnirsi_firmware_flasher STATIC boot_packets.cpp firmware_flasher.cpp own_boot_update.cpp)
 target_include_directories(fnirsi_firmware_flasher PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(fnirsi_firmware_flasher PUBLIC fnirsi_protocol PRIVATE fnirsi_number_text fnirsi_firmware_file)
+target_link_libraries(fnirsi_firmware_flasher PUBLIC fnirsi_protocol PRIVATE bitoscope_display_text fnirsi_firmware_file)
 target_compile_features(fnirsi_firmware_flasher PUBLIC cxx_std_23)
 bitoscope_enable_warnings(fnirsi_firmware_flasher)
 
@@ -71,13 +72,29 @@ bitoscope_enable_warnings(fnirsi_chip_temperature)
 
 add_library(fnirsi_overflow_advice STATIC overflow_advice.cpp)
 target_include_directories(fnirsi_overflow_advice PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(fnirsi_overflow_advice PRIVATE fnirsi_data_rate_limit fnirsi_number_text)
+target_link_libraries(fnirsi_overflow_advice PRIVATE bitoscope_display_text)
 target_compile_features(fnirsi_overflow_advice PUBLIC cxx_std_23)
 bitoscope_enable_warnings(fnirsi_overflow_advice)
 
+add_library(fnirsi_applied_threshold STATIC applied_threshold.cpp)
+target_include_directories(fnirsi_applied_threshold PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_features(fnirsi_applied_threshold PUBLIC cxx_std_23)
+bitoscope_enable_warnings(fnirsi_applied_threshold)
+
+add_library(fnirsi_kept_blocks STATIC kept_blocks.cpp)
+target_include_directories(fnirsi_kept_blocks PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(fnirsi_kept_blocks PRIVATE bitoscope_display_text fnirsi_numbered_blocks)
+target_compile_features(fnirsi_kept_blocks PUBLIC cxx_std_23)
+bitoscope_enable_warnings(fnirsi_kept_blocks)
+
+add_library(fnirsi_deadline STATIC deadline.cpp)
+target_include_directories(fnirsi_deadline PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_features(fnirsi_deadline PUBLIC cxx_std_23)
+bitoscope_enable_warnings(fnirsi_deadline)
+
 add_library(fnirsi_connect_sequence STATIC connect_sequence.cpp)
 target_include_directories(fnirsi_connect_sequence PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(fnirsi_connect_sequence PUBLIC fnirsi_protocol)
+target_link_libraries(fnirsi_connect_sequence PUBLIC fnirsi_protocol fnirsi_deadline)
 target_compile_features(fnirsi_connect_sequence PUBLIC cxx_std_23)
 bitoscope_enable_warnings(fnirsi_connect_sequence)
 
@@ -85,6 +102,7 @@ add_library(fnirsi_wch STATIC
     wch/wch_route.cpp
     wch/manufacturer_app.cpp
     wch/routed_device_system.cpp
+    wch/request_end.cpp
     wch/wch_request.cpp
     wch/wch_device_system.cpp
     wch/wch_stream_transport.cpp
@@ -100,19 +118,20 @@ endif()
 target_compile_features(fnirsi_wch PUBLIC cxx_std_23)
 bitoscope_enable_warnings(fnirsi_wch)
 
-add_library(fnirsi_usb STATIC fnirsi_device.cpp)
+add_library(fnirsi_usb STATIC fnirsi_device.cpp late_answers.cpp)
 target_include_directories(fnirsi_usb PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(fnirsi_usb PUBLIC fnirsi_protocol fnirsi_connect_sequence bitoscope_driver_usb_sdk fnirsi_usb_fingerprint PRIVATE fnirsi_wch fnirsi_halt_crossing)
+target_link_libraries(fnirsi_usb PUBLIC fnirsi_protocol fnirsi_deadline fnirsi_connect_sequence bitoscope_driver_usb_sdk fnirsi_usb_fingerprint fnirsi_overflow_advice PRIVATE fnirsi_wch fnirsi_stream_state fnirsi_numbered_blocks fnirsi_kept_blocks)
 target_compile_features(fnirsi_usb PUBLIC cxx_std_23)
 bitoscope_enable_warnings(fnirsi_usb)
 
-add_library(fnirsi_dla_facets STATIC dla_analyzer.cpp dla_signal_generator.cpp dla_driver.cpp dla_firmware_update.cpp)
-target_link_libraries(fnirsi_dla_facets PUBLIC fnirsi_packed_stream)
+add_library(fnirsi_dla_facets STATIC dla_analyzer.cpp dla_signal_generator.cpp dla_driver.cpp dla_firmware_update.cpp
+            capture_lock.cpp)
+target_link_libraries(fnirsi_dla_facets PUBLIC fnirsi_applied_threshold fnirsi_numbered_blocks)
 target_include_directories(fnirsi_dla_facets PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(fnirsi_dla_facets
-    PUBLIC bitoscope_driver_usb_sdk fnirsi_protocol fnirsi_transfer_fill_time fnirsi_firmware_file fnirsi_firmware_flasher
+    PUBLIC bitoscope_driver_usb_sdk fnirsi_protocol fnirsi_deadline fnirsi_transfer_fill_time fnirsi_firmware_file fnirsi_firmware_flasher
            bitoscope_driver_ipc
-    PRIVATE fnirsi_channel_padding fnirsi_data_rate_limit fnirsi_overflow_advice fnirsi_chip_temperature Threads::Threads)
+    PRIVATE bitoscope_display_text fnirsi_channel_padding fnirsi_data_rate_limit fnirsi_overflow_advice fnirsi_chip_temperature Threads::Threads)
 target_compile_features(fnirsi_dla_facets PUBLIC cxx_std_23)
 bitoscope_enable_warnings(fnirsi_dla_facets)
 
@@ -127,7 +146,8 @@ bitoscope_driver_executable(fnirsi_dla)
 target_compile_features(fnirsi_dla PRIVATE cxx_std_23)
 bitoscope_enable_warnings(fnirsi_dla)
 
-add_library(fnirsi_pwm_check STATIC tools/pwm_check.cpp tools/pwm_synth.cpp tools/soak_plan.cpp tools/run_segments.cpp)
+add_library(fnirsi_pwm_check STATIC tools/pwm_check.cpp tools/pwm_synth.cpp tools/soak_plan.cpp tools/run_segments.cpp
+            tools/loopback_args.cpp)
 target_include_directories(fnirsi_pwm_check PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/tools)
 target_link_libraries(fnirsi_pwm_check PUBLIC bitoscope_bulk_ring PRIVATE fnirsi_protocol bitoscope_display_text Threads::Threads)
 target_compile_features(fnirsi_pwm_check PUBLIC cxx_std_23)
@@ -170,36 +190,14 @@ target_compile_definitions(fnirsi_dla_max_throughput_soak_test PRIVATE
 target_compile_features(fnirsi_dla_max_throughput_soak_test PRIVATE cxx_std_23)
 bitoscope_enable_warnings(fnirsi_dla_max_throughput_soak_test)
 
-add_library(fnirsi_packed_stream STATIC packed_stream.cpp)
-target_include_directories(fnirsi_packed_stream PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_compile_features(fnirsi_packed_stream PUBLIC cxx_std_23)
-bitoscope_enable_warnings(fnirsi_packed_stream)
-
-add_library(fnirsi_raw_lanes STATIC tools/raw_lanes.cpp)
-target_include_directories(fnirsi_raw_lanes PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/tools)
-target_compile_features(fnirsi_raw_lanes PUBLIC cxx_std_23)
-bitoscope_enable_warnings(fnirsi_raw_lanes)
-
-add_executable(fnirsi_dla_raw_probe tools/raw_probe.cpp)
-target_link_libraries(fnirsi_dla_raw_probe PRIVATE fnirsi_usb fnirsi_raw_lanes fnirsi_pwm_check
-                                                     fnirsi_protocol bitoscope_console_code_page bitoscope_driver_usb)
-target_compile_features(fnirsi_dla_raw_probe PRIVATE cxx_std_23)
-bitoscope_enable_warnings(fnirsi_dla_raw_probe)
-
-add_executable(fnirsi_dla_update_check tools/update_check.cpp)
-target_link_libraries(fnirsi_dla_update_check PRIVATE fnirsi_usb fnirsi_update_usb fnirsi_usb_list fnirsi_protocol fnirsi_wch
-                                                       bitoscope_driver_usb)
-target_compile_features(fnirsi_dla_update_check PRIVATE cxx_std_23)
-bitoscope_enable_warnings(fnirsi_dla_update_check)
+add_library(fnirsi_numbered_blocks STATIC numbered_blocks.cpp)
+target_link_libraries(fnirsi_numbered_blocks PUBLIC fnirsi_crc32)
+target_include_directories(fnirsi_numbered_blocks PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(fnirsi_numbered_blocks PRIVATE bitoscope_display_text)
+target_compile_features(fnirsi_numbered_blocks PUBLIC cxx_std_23)
+bitoscope_enable_warnings(fnirsi_numbered_blocks)
 
 add_executable(fnirsi_dla_pwm_check_throughput tools/pwm_check_throughput.cpp)
 target_link_libraries(fnirsi_dla_pwm_check_throughput PRIVATE fnirsi_pwm_check)
 target_compile_features(fnirsi_dla_pwm_check_throughput PRIVATE cxx_std_23)
 bitoscope_enable_warnings(fnirsi_dla_pwm_check_throughput)
-
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-  add_executable(fnirsi_dla_usb_held_check tools/usb_held_check.cpp)
-  target_link_libraries(fnirsi_dla_usb_held_check PRIVATE fnirsi_protocol bitoscope_libusb)
-  target_compile_features(fnirsi_dla_usb_held_check PRIVATE cxx_std_23)
-  bitoscope_enable_warnings(fnirsi_dla_usb_held_check)
-endif()

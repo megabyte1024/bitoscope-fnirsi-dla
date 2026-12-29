@@ -9,7 +9,6 @@
 
 namespace bitoscope::host {
 
-// WHY: Not (1u << count) - 1: shifting a 32-bit value by 32 is undefined, and a 32-channel device hits it.
 constexpr uint32_t lowBitsMask(uint32_t count) noexcept {
   return count >= 32 ? ~uint32_t{0} : ((uint32_t{1} << count) - 1);
 }

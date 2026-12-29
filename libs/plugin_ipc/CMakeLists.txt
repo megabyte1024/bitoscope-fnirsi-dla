@@ -15,5 +15,6 @@ target_include_directories(bitoscope_plugin_ipc PUBLIC
 
 target_link_libraries(bitoscope_plugin_ipc PRIVATE bitoscope_capnp)
 
+target_link_libraries(bitoscope_plugin_ipc PRIVATE bitoscope_display_text)
 target_compile_features(bitoscope_plugin_ipc PUBLIC cxx_std_23)
 bitoscope_enable_warnings(bitoscope_plugin_ipc)

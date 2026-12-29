@@ -5,6 +5,7 @@
 #include "private_stdio.h"
 
 #include <cstdio>
+#include <format>
 #include <iostream>
 #include <utility>
 
@@ -36,7 +37,7 @@ namespace {
 #if defined(_WIN32)
 
 std::string lastError(const char* what) {
-  return std::string(what) + " failed (error " + std::to_string(GetLastError()) + ")";
+  return std::format("{} failed (error {})", what, GetLastError());
 }
 
 class HandleSource final : public ipc::ByteSource {
@@ -52,7 +53,7 @@ class HandleSource final : public ipc::ByteSource {
     if (!ReadFile(handle_, into.data(), want, &got, nullptr)) {
       const DWORD error = GetLastError();
       if (error == ERROR_BROKEN_PIPE || error == ERROR_HANDLE_EOF) return std::size_t{0};
-      return std::unexpected("ReadFile on stdin failed (error " + std::to_string(error) + ")");
+      return std::unexpected(std::format("ReadFile on stdin failed (error {})", error));
     }
     return static_cast<std::size_t>(got);
   }
@@ -75,7 +76,7 @@ class HandleSink final : public ipc::ByteSink {
       const DWORD chunk = left > 0x7FFFFFFF ? 0x7FFFFFFF : static_cast<DWORD>(left);
       DWORD wrote = 0;
       if (!WriteFile(handle_, bytes.data() + done, chunk, &wrote, nullptr)) {
-        return std::unexpected("WriteFile on stdout failed (error " + std::to_string(GetLastError()) + ")");
+        return std::unexpected(std::format("WriteFile on stdout failed (error {})", GetLastError()));
       }
       done += wrote;
     }
@@ -86,10 +87,11 @@ class HandleSink final : public ipc::ByteSink {
   HANDLE handle_;
 };
 
-// WHY: Made BEFORE any _dup2 touches `fd`.
 std::expected<HANDLE, std::string> duplicateOf(int fd, const char* name) {
   const auto original = reinterpret_cast<HANDLE>(_get_osfhandle(fd));
-  if (original == INVALID_HANDLE_VALUE || original == nullptr) return std::unexpected(std::string(name) + " is not open");
+  if (original == INVALID_HANDLE_VALUE || original == nullptr) {
+    return std::unexpected(std::format("{} is not open", name));
+  }
   HANDLE copy = nullptr;
   if (!DuplicateHandle(GetCurrentProcess(), original, GetCurrentProcess(), &copy, 0, FALSE, DUPLICATE_SAME_ACCESS)) {
     return std::unexpected(lastError("DuplicateHandle"));
@@ -110,7 +112,7 @@ class FdSource final : public ipc::ByteSource {
     for (;;) {
       const ssize_t got = ::read(fd_, into.data(), into.size());
       if (got >= 0) return static_cast<std::size_t>(got);
-      if (errno != EINTR) return std::unexpected(std::string("read on stdin failed: ") + std::strerror(errno));
+      if (errno != EINTR) return std::unexpected(std::format("read on stdin failed: {}", std::strerror(errno)));
     }
   }
 
@@ -131,7 +133,7 @@ class FdSink final : public ipc::ByteSink {
       const ssize_t wrote = ::write(fd_, bytes.data() + done, bytes.size() - done);
       if (wrote < 0) {
         if (errno == EINTR) continue;
-        return std::unexpected(std::string("write on stdout failed: ") + std::strerror(errno));
+        return std::unexpected(std::format("write on stdout failed: {}", std::strerror(errno)));
       }
       done += static_cast<std::size_t>(wrote);
     }
@@ -146,7 +148,7 @@ class FdSink final : public ipc::ByteSink {
 
 }
 
-std::expected<PrivateStdio, std::string> takeStdio(int strayOutputFd) {
+std::expected<PrivateStdio, std::string> takeStdio(int strayOutputFd, std::function<void()> endProcess) {
   std::cout.flush();
   std::fflush(stdout);
 #if defined(_WIN32)
@@ -158,7 +160,8 @@ std::expected<PrivateStdio, std::string> takeStdio(int strayOutputFd) {
     return std::unexpected(out.error());
   }
   PrivateStdio result{std::make_unique<HandleSource>(*in), std::make_unique<HandleSink>(*out)};
-  // WHY: Only now may fd 1 be replaced: _dup2 closes the handle it replaces.
+  if (auto watched = endAfterHost(*in, kEndLimit, std::move(endProcess)); !watched) return std::unexpected(watched.error());
+  // WHY: Duplicate the handle of fd 1 before this: _dup2 closes the original.
   if (_dup2(strayOutputFd, 1) != 0) return std::unexpected(std::string("pointing stdout at stderr failed"));
   SetStdHandle(STD_OUTPUT_HANDLE, reinterpret_cast<HANDLE>(_get_osfhandle(1)));
   int nul = -1;
@@ -170,20 +173,20 @@ std::expected<PrivateStdio, std::string> takeStdio(int strayOutputFd) {
   return result;
 #else
   const int in = ::fcntl(0, F_DUPFD_CLOEXEC, 3);
-  if (in < 0) return std::unexpected(std::string("stdin cannot be duplicated: ") + std::strerror(errno));
+  if (in < 0) return std::unexpected(std::format("stdin cannot be duplicated: {}", std::strerror(errno)));
   const int out = ::fcntl(1, F_DUPFD_CLOEXEC, 3);
   if (out < 0) {
     ::close(in);
-    return std::unexpected(std::string("stdout cannot be duplicated: ") + std::strerror(errno));
+    return std::unexpected(std::format("stdout cannot be duplicated: {}", std::strerror(errno)));
   }
   PrivateStdio result{std::make_unique<FdSource>(in), std::make_unique<FdSink>(out)};
+  if (auto watched = endAfterHost(in, kEndLimit, std::move(endProcess)); !watched) return std::unexpected(watched.error());
   if (::dup2(strayOutputFd, 1) < 0) return std::unexpected(std::string("pointing stdout at stderr failed"));
   const int nul = ::open("/dev/null", O_RDONLY);
   if (nul >= 0) {
     ::dup2(nul, 0);
     ::close(nul);
   }
-  // WHY: A host that died must not kill the plugin with SIGPIPE: the write fails and the loop ends.
   std::signal(SIGPIPE, SIG_IGN);
   return result;
 #endif

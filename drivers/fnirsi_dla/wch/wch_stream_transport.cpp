@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <format>
 #include <new>
 #include <optional>
 #include <string>
@@ -55,12 +56,11 @@ class WchStreamTransport final : public UsbStreamTransport {
       for (Slot& slot : slots_) slot.buffer.assign(kWchHeaderBytes + transferBytes, 0);
     } catch (const std::bad_alloc&) {
       slots_.clear();
-      return std::unexpected("no memory for " + std::to_string(transfers) + " transfers of " +
-                             std::to_string(transferBytes) + " bytes");
+      return std::unexpected(std::format("no memory for {} transfers of {} bytes", transfers, transferBytes));
     }
     if (const UsbCall begun = host_.beginStream(kWchStreamDriverTimeoutMs); begun.kind != UsbCallKind::ok) {
       slots_.clear();
-      return std::unexpected("WCH driver did not start stream: " + begun.name);
+      return std::unexpected(std::format("WCH driver did not start stream: {}", begun.name));
     }
     streaming_ = true;
     port_ = host_.streamPort(transfers);
@@ -88,6 +88,12 @@ class WchStreamTransport final : public UsbStreamTransport {
     }
     slot.inFlight = true;
     slot.cancelledAtMs.reset();
+    return {};
+  }
+
+  std::expected<void, UsbError> clearHalt(uint8_t endpoint) override {
+    const UsbCall reset = host_.resetInEndpoint(endpoint);
+    if (reset.kind != UsbCallKind::ok) return std::unexpected(UsbError{reset.kind == UsbCallKind::noDevice, reset.name});
     return {};
   }
 
@@ -136,16 +142,16 @@ class WchStreamTransport final : public UsbStreamTransport {
     slot.inFlight = false;
     slot.cancelledAtMs.reset();
     if (d.error != 0) {
-      done.push_back(TransferDone{d.slot, wchTransferStatusOf(d.error), 0});
+      done.push_back(TransferDone{d.slot, wchTransferStatusOf(d.error), 0, std::nullopt});
       return;
     }
     const auto reply = std::span<const uint8_t>(slot.buffer).first(std::min<size_t>(d.bytes, slot.buffer.size()));
     const auto data = parseWchReadReply(reply, transferBytes_);
     if (!data) {
-      done.push_back(TransferDone{d.slot, TransferStatus::error, 0});
+      done.push_back(TransferDone{d.slot, TransferStatus::error, 0, std::nullopt});
       return;
     }
-    done.push_back(TransferDone{d.slot, TransferStatus::completed, data->size()});
+    done.push_back(TransferDone{d.slot, TransferStatus::completed, data->size(), std::nullopt});
   }
 
   void abandonOverdue(std::vector<TransferDone>& done) {
@@ -154,7 +160,7 @@ class WchStreamTransport final : public UsbStreamTransport {
       Slot& slot = slots_[i];
       if (!slot.inFlight || !slot.cancelledAtMs || now - *slot.cancelledAtMs < cancelLimitMs_) continue;
       abandon(i);
-      done.push_back(TransferDone{i, TransferStatus::cancelled, 0});
+      done.push_back(TransferDone{i, TransferStatus::cancelled, 0, std::nullopt});
     }
   }
 

@@ -18,6 +18,7 @@ struct UsbFingerprint {
   std::optional<std::string> manufacturer;
   std::optional<std::string> product;
   std::vector<uint8_t> bulkEndpoints;
+  std::optional<std::string> serialNumber{};
 
   bool operator==(const UsbFingerprint&) const = default;
 };

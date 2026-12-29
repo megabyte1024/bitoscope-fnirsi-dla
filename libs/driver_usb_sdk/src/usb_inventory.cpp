@@ -5,6 +5,7 @@
 #include "usb_inventory.h"
 
 #include <algorithm>
+#include <format>
 #include <optional>
 
 namespace bitoscope::plugin_c_sdk {
@@ -24,6 +25,17 @@ bool stringsMatch(const DeclaredUsbId& id, const UsbStrings& strings) {
          (id.product.empty() || id.product == strings.product);
 }
 
+bool isDeviceDescriptorOf(const UsbDeviceRecord& record, std::span<const uint8_t> answer) {
+  constexpr uint8_t kDeviceDescriptorBytes = 18;
+  constexpr uint8_t kDeviceDescriptorType = 1;
+  constexpr size_t kVendorIdAt = 8;
+  constexpr size_t kProductIdAt = 10;
+  const auto wordAt = [answer](size_t at) { return static_cast<uint16_t>(answer[at] | (answer[at + 1] << 8)); };
+  return answer.size() == kDeviceDescriptorBytes && answer[0] == kDeviceDescriptorBytes &&
+         answer[1] == kDeviceDescriptorType && wordAt(kVendorIdAt) == record.vendorId &&
+         wordAt(kProductIdAt) == record.productId;
+}
+
 const DeclaredUsbId* declarationOf(const UsbDeviceRecord& record, std::span<const DeclaredUsbId> declared,
                                    const UsbStringReader& readStrings) {
   std::optional<std::expected<UsbStrings, std::string>> strings;
@@ -33,7 +45,6 @@ const DeclaredUsbId* declarationOf(const UsbDeviceRecord& record, std::span<cons
     if (!strings) {
       strings = readStrings ? readStrings(record) : std::unexpected(std::string("strings not read"));
     }
-    // WHY: Unreadable strings keep the device: its availability check then says busy or no permission.
     if (!strings->has_value() || reportsNoStrings(**strings) || stringsMatch(id, **strings)) return &id;
   }
   return nullptr;
@@ -45,13 +56,29 @@ std::expected<UsbStrings, std::string> UsbBus::strings(const UsbDeviceRecord&) {
   return std::unexpected(std::string("strings not read"));
 }
 
+std::expected<UsbStrings, std::string> stringsWhileAnsweringRight(
+    const UsbDeviceRecord& record, const UsbDeviceDescriptorAsk& askDeviceDescriptor,
+    const std::function<std::expected<UsbStrings, std::string>()>& readStrings) {
+  const auto answersRight = [&record, &askDeviceDescriptor]() -> std::expected<void, std::string> {
+    const auto answer = askDeviceDescriptor();
+    if (!answer) return std::unexpected(answer.error());
+    if (!isDeviceDescriptorOf(record, *answer)) return std::unexpected(std::string("device answers with wrong bytes"));
+    return {};
+  };
+  if (auto before = answersRight(); !before) return std::unexpected(std::move(before.error()));
+  auto strings = readStrings();
+  if (auto after = answersRight(); !after) return std::unexpected(std::move(after.error()));
+  return strings;
+}
+
+std::string usbPortPath(uint8_t bus, std::span<const uint8_t> ports) {
+  std::string path = std::format("{}-", bus);
+  for (size_t i = 0; i < ports.size(); ++i) path += std::format("{}{}", i > 0 ? "." : "", ports[i]);
+  return path;
+}
+
 std::string usbDeviceId(uint8_t bus, std::span<const uint8_t> ports) {
-  std::string id = "usb-" + std::to_string(bus) + "-";
-  for (size_t i = 0; i < ports.size(); ++i) {
-    if (i > 0) id += '.';
-    id += std::to_string(ports[i]);
-  }
-  return id;
+  return std::format("usb-{}", usbPortPath(bus, ports));
 }
 
 uint16_t usbAppearanceKey(uint8_t bus, uint8_t address) {

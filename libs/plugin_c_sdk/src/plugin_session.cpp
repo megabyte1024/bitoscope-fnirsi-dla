@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <exception>
+#include <format>
 #include <map>
 #include <memory>
 #include <optional>
@@ -78,12 +79,12 @@ std::string_view interfaceKindName(InterfaceKind kind) {
 
 std::string range(uint32_t low, uint32_t high) {
   auto bound = [](uint32_t v) { return v == 0 ? std::string("any") : std::to_string(v); };
-  return bound(low) + " to " + bound(high);
+  return std::format("{} to {}", bound(low), bound(high));
 }
 
 std::string listed(const std::vector<uint32_t>& values) {
   std::string out;
-  for (uint32_t v : values) out += (out.empty() ? "" : ", ") + std::to_string(v);
+  for (uint32_t v : values) out += std::format("{}{}", out.empty() ? "" : ", ", v);
   return out;
 }
 
@@ -165,7 +166,7 @@ class Session {
     for (;;) {
       auto frame = reader.next();
       if (!frame) {
-        logLine(ipc::LogLevel::error, "host's stream broke: " + frame.error().message);
+        logLine(ipc::LogLevel::error, std::format("host's stream broke: {}", frame.error().message));
         return kExitFailed;
       }
       if (!frame->has_value()) {
@@ -197,25 +198,25 @@ class Session {
     auto sent = out_.send(envelope);
     if (sent) return std::nullopt;
     if (sent.error().broken) {
-      logLine(ipc::LogLevel::error, "host cannot be written to: " + sent.error().message);
+      logLine(ipc::LogLevel::error, std::format("host cannot be written to: {}", sent.error().message));
       return kExitFailed;
     }
     if (envelope.requestId != 0 && !std::holds_alternative<ipc::Refusal>(envelope.body)) {
-      return refuse(envelope.requestId, "answer could not be sent: " + sent.error().message);
+      return refuse(envelope.requestId, std::format("answer could not be sent: {}", sent.error().message));
     }
     return std::nullopt;
   }
 
-  std::optional<int> refuse(uint64_t requestId, std::string message, uint16_t member = 0) {
-    return send(ipc::Envelope{requestId, ipc::Refusal{std::move(message), member}});
+  std::optional<int> refuse(uint64_t requestId, std::string message) {
+    return send(ipc::Envelope{requestId, ipc::Refusal{std::move(message)}});
   }
 
   std::optional<int> handleFrame(std::span<const uint8_t> bytes) {
     auto envelope = ipc::decodeEnvelope(bytes);
     if (!envelope) {
       const ipc::DecodeError& error = envelope.error();
-      return refuse(error.requestId.value_or(0), "this plugin cannot act on this message: " + error.message,
-                    error.kind == ipc::DecodeErrorKind::unknownMember ? error.member : uint16_t{0});
+      return refuse(error.requestId.value_or(0), std::format("this plugin cannot act on this message: {}",
+                                                             error.message));
     }
     const uint64_t id = envelope->requestId;
     if (auto* handshake = std::get_if<ipc::Handshake>(&envelope->body)) return onHandshake(id, *handshake);
@@ -229,8 +230,8 @@ class Session {
     }
     if (std::holds_alternative<ipc::Refusal>(envelope->body)) return std::nullopt;
     if (id == 0 && std::holds_alternative<ipc::ListAgain>(envelope->body)) return std::nullopt;
-    return refuse(id, "this message is not request plugin answers (envelope member " +
-                          std::to_string(envelope->body.index() + 1) + ")");
+    return refuse(id, std::format("this message is not request plugin answers (envelope member {})",
+                                  envelope->body.index() + 1));
   }
 
   std::optional<int> onHandshake(uint64_t id, const ipc::Handshake& handshake) {
@@ -258,8 +259,8 @@ class Session {
     if (!chosen) {
       const uint32_t low = majors.empty() ? 0 : *majors.begin();
       const uint32_t high = majors.empty() ? 0 : *majors.rbegin();
-      reply.message = "no protocol version in common: host speaks versions " +
-                      range(handshake.minMajor, handshake.maxMajor) + " and this plugin " + range(low, high);
+      reply.message = std::format("no protocol version in common: host speaks versions {} and this plugin {}",
+                                  range(handshake.minMajor, handshake.maxMajor), range(low, high));
       if (handshake.minMajor > high) {
         reply.message += "; host is newer - rebuild plugin with newer bitoscope plugin SDK";
       } else if (handshake.maxMajor < low) {
@@ -280,7 +281,6 @@ class Session {
   }
 
   std::optional<int> refused(uint64_t id, ipc::HandshakeReply reply) {
-    logLine(ipc::LogLevel::error, "host was refused: " + reply.message);
     if (auto exit = send(ipc::Envelope{id, std::move(reply)})) return exit;
     return kExitFailed;
   }
@@ -292,15 +292,9 @@ class Session {
       facets_[r.name] = SessionFacet{&r, {}};
       out.push_back(usableInfo(*device_, r, std::move(majors)));
     };
-    if (requested.empty()) {
-      for (const auto& [name, registrations] : groups) use(*registrations.back(), majorsOf(registrations));
-      return out;
-    }
-    for (const ipc::FacetRequest& request : requested) {
-      if (facets_.count(request.name) != 0) continue;
-      const auto group = std::find_if(groups.begin(), groups.end(), [&](const auto& g) { return g.first == request.name; });
-      if (group == groups.end()) continue;
-      const auto& registrations = group->second;
+    for (const auto& [name, registrations] : groups) {
+      const auto named = std::ranges::find(requested, name, &ipc::FacetRequest::name);
+      const ipc::FacetRequest request = named != requested.end() ? *named : ipc::FacetRequest{name, 0, 0};
       const FacetRegistration* best = nullptr;
       for (const FacetRegistration* r : registrations) {
         if ((request.minMajor == 0 || r->major >= request.minMajor) &&
@@ -313,9 +307,8 @@ class Session {
         continue;
       }
       const FacetRegistration& highest = *registrations.back();
-      std::string reason = "this plugin implements " + request.name + " major versions " +
-                           listed(majorsOf(registrations)) + "; host asked for " +
-                           range(request.minMajor, request.maxMajor);
+      std::string reason = std::format("this plugin implements {} major versions {}; host asked for {}", request.name,
+                                       listed(majorsOf(registrations)), range(request.minMajor, request.maxMajor));
       facets_[request.name] = SessionFacet{&highest, reason};
       out.push_back(ipc::FacetInfo{highest.name, ipc::Version{highest.major, highest.minor}, {}, {}, std::move(reason),
                                    majorsOf(registrations)});
@@ -327,13 +320,13 @@ class Session {
     const auto found = facets_.find(command.facet);
     if (found == facets_.end()) {
       std::string names;
-      for (const auto& [name, facet] : facets_) names += (names.empty() ? "" : ", ") + name;
-      return refuse(id, "this session has no facet \"" + command.facet + "\" (it has: " +
-                            (names.empty() ? std::string("none") : names) + ")");
+      for (const auto& [name, facet] : facets_) names += std::format("{}{}", names.empty() ? "" : ", ", name);
+      return refuse(id, std::format("this session has no facet \"{}\" (it has: {})", command.facet,
+                                    names.empty() ? std::string("none") : names));
     }
     const SessionFacet& facet = found->second;
     if (!facet.unusable.empty()) {
-      return refuse(id, "facet \"" + command.facet + "\" is not usable in this session: " + facet.unusable);
+      return refuse(id, std::format("facet \"{}\" is not usable in this session: {}", command.facet, facet.unusable));
     }
     FacetAnswer answer = handlerOf(*facet.registration).handle(command.payload);
     if (auto* reply = std::get_if<ipc::FacetReply>(&answer)) return send(ipc::Envelope{id, std::move(*reply)});
@@ -350,12 +343,12 @@ class Session {
     };
     const auto found = facets_.find(set.facet);
     if (found == facets_.end()) {
-      return answer(false, "setProperties refused: this session has no facet \"" + set.facet + "\"", {});
+      return answer(false, std::format("setProperties refused: this session has no facet \"{}\"", set.facet), {});
     }
     if (!found->second.unusable.empty()) {
       return answer(false,
-                    "setProperties refused: facet \"" + set.facet + "\" is not usable in this session: " +
-                        found->second.unusable,
+                    std::format("setProperties refused: facet \"{}\" is not usable in this session: {}", set.facet,
+                                found->second.unusable),
                     {});
     }
     const bool running = capturing();
@@ -369,10 +362,9 @@ class Session {
       const bool named = std::any_of(set.values.begin(), set.values.end(), [&](const ipc::props::PropertyValue& v) {
         return !refusal.propertyId.empty() && v.id == refusal.propertyId;
       });
-      return answer(false,
-                    "setProperties refused by driver: " +
-                        (refusal.message.empty() ? std::string("facet \"" + set.facet + "\" refused values")
-                                                 : refusal.message),
+      const std::string why =
+          refusal.message.empty() ? std::format("facet \"{}\" refused values", set.facet) : refusal.message;
+      return answer(false, std::format("setProperties refused by driver: {}", why),
                     named ? refusal.propertyId : set.values.front().id);
     }
     takeValues(values_[set.facet], set.values);
@@ -411,7 +403,7 @@ std::vector<ipc::DeviceInfo> describeDevices(const bitoscope_devices& devices) {
 
 std::string listFailed(int result, const bitoscope_devices& devices) {
   if (!devices.listProblem.empty()) return devices.listProblem;
-  return "driver could not list its devices (its list function returned " + std::to_string(result) + ")";
+  return std::format("driver could not list its devices (its list function returned {})", result);
 }
 
 std::optional<RunMode> parseRunMode(std::span<const std::string> args) {
@@ -438,10 +430,10 @@ void printUsage() {
 }
 
 int answerInterface(ipc::ByteSink& out, InterfaceKind kind) {
-  const std::string line = std::string(interfaceKindName(kind)) + "\n";
+  const std::string line = std::format("{}\n", interfaceKindName(kind));
   auto sent = out.write(std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(line.data()), line.size()));
   if (!sent) {
-    logLine(ipc::LogLevel::error, "--interface could not be written: " + sent.error());
+    logLine(ipc::LogLevel::error, std::format("--interface could not be written: {}", sent.error()));
     return kExitFailed;
   }
   return kExitOk;
@@ -461,7 +453,7 @@ int runSession(std::span<const std::string> args, ipc::ByteSource& in, ipc::Byte
   }
   if (mode->kind == Mode::Kind::interface) return answerInterface(out, options.interfaceKind);
   if (!list) {
-    logLine(ipc::LogLevel::error, options.runFunction + "() was given no list function");
+    logLine(ipc::LogLevel::error, std::format("{}() was given no list function", options.runFunction));
     return kExitFailed;
   }
   FrameOutput output(out);
@@ -492,7 +484,7 @@ int runSession(std::span<const std::string> args, ipc::ByteSource& in, ipc::Byte
     listed.devices = describeDevices(devices);
     listed.pluginVersion = devices.pluginVersion;
     if (auto sent = output.send(ipc::Envelope{0, std::move(listed)}); !sent) {
-      logLine(ipc::LogLevel::error, "device list could not be written: " + sent.error().message);
+      logLine(ipc::LogLevel::error, std::format("device list could not be written: {}", sent.error().message));
       return kExitFailed;
     }
     return kExitOk;
@@ -506,11 +498,11 @@ int runSession(std::span<const std::string> args, ipc::ByteSource& in, ipc::Byte
     std::string ids;
     for (const auto& d : devices.devices) {
       if (d->id == mode->deviceId) device = d.get();
-      ids += (ids.empty() ? "" : ", ") + d->id;
+      ids += std::format("{}{}", ids.empty() ? "" : ", ", d->id);
     }
     if (device == nullptr) {
-      deviceError = "no device with id \"" + mode->deviceId + "\": this driver found " +
-                    (ids.empty() ? std::string("none") : ids);
+      deviceError = std::format("no device with id \"{}\": this driver found {}", mode->deviceId,
+                                ids.empty() ? std::string("none") : ids);
     }
   }
   if (!deviceError.empty()) logLine(ipc::LogLevel::error, deviceError);

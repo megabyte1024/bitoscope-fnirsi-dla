@@ -5,6 +5,7 @@
 #include "generic_facet.h"
 
 #include <exception>
+#include <format>
 #include <utility>
 #include <vector>
 
@@ -25,17 +26,16 @@ class GenericFacet final : public FacetHandler {
     try {
       status = registration_.command(registration_.session, payload.data(), payload.size(), &reply);
     } catch (const std::exception& e) {
-      reply.message = std::string("facet's command function threw: ") + e.what();
+      reply.message = std::format("facet's command function threw: {}", e.what());
     } catch (...) {
       reply.message = "facet's command function threw";
     }
     if (status == BITOSCOPE_UNKNOWN_COMMAND) {
-      return ipc::Refusal{"facet \"" + name_ + "\" does not know this command" +
-                              (reply.message.empty() ? std::string() : ": " + reply.message),
-                          0};
+      return ipc::Refusal{std::format("facet \"{}\" does not know this command{}", name_,
+                                      reply.message.empty() ? std::string() : std::format(": {}", reply.message))};
     }
     if (status != BITOSCOPE_OK && reply.message.empty()) {
-      reply.message = "facet \"" + name_ + "\"'s command failed (status " + std::to_string(status) + ")";
+      reply.message = std::format("facet \"{}\"'s command failed (status {})", name_, status);
     }
     return ipc::FacetReply{status == BITOSCOPE_OK, std::move(reply.message), std::move(reply.payload)};
   }
@@ -65,7 +65,7 @@ std::expected<void, ApplyRefusal> appliedOrRefused(std::span<const ipc::props::P
   try {
     status = apply(given, reply);
   } catch (const std::exception& e) {
-    reply.message = std::string("apply function threw: ") + e.what();
+    reply.message = std::format("apply function threw: {}", e.what());
   } catch (...) {
     reply.message = "apply function threw";
   }

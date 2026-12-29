@@ -16,11 +16,13 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <variant>
 #include <vector>
 
 #include "bitoscope_driver.h"
+#include "bitoscope_plugin_common_cpp.h"
 
 namespace bitoscope::plugin {
 
@@ -28,6 +30,7 @@ namespace bitoscope::plugin {
 enum class Layout : int {
   sampleMajor = BITOSCOPE_SAMPLE_MAJOR,
   channelMajor = BITOSCOPE_CHANNEL_MAJOR,
+  packedSamples = BITOSCOPE_PACKED_SAMPLES,
 };
 
 // IMPLEMENT: The bytes your device sends: bitoscope_device_bytes's fields of the same names (bitoscope_driver.h).
@@ -124,6 +127,12 @@ struct ChannelPreset {
   std::string colorId;
 };
 
+// IMPLEMENT: A group of channels and the highest rate of a capture within it: bitoscope_rate_group's fields.
+struct RateGroup {
+  uint32_t channelMask = 0;
+  uint64_t rateCeilingMilliHz = 0;
+};
+
 // IMPLEMENT: What the host asked for: bitoscope_capture's fields. Read a property's value by its id with integer(),
 // boolean() or enumIndex(); an id your analyzer does not have reads as 0, and the SDK logs an error naming it.
 struct Capture {
@@ -181,6 +190,7 @@ struct LogicAnalyzerInfo {
   std::vector<ChannelPreset> channelPresets;
   std::string rateCeilingReason;
   uint32_t silenceLimitMs = 0;
+  std::vector<RateGroup> rateGroups;
 };
 
 class LogicAnalyzer {
@@ -188,14 +198,14 @@ class LogicAnalyzer {
   virtual ~LogicAnalyzer() = default;
 
   // IMPLEMENT: Values the host set WHILE A CAPTURE RUNS, of properties changeable during a capture, on the SDK's
-  // main thread: they take effect at once (bitoscope_apply_during_capture_fn). Between captures the SDK takes
-  // the values itself; they reach prepare() and capture() in Capture. An error refuses the whole request and
+  // main thread, within BITOSCOPE_ANSWER_LIMIT_MS: they take effect at once (bitoscope_apply_during_capture_fn).
+  // Between captures the SDK takes the values itself; they reach prepare() and capture() in Capture. An error refuses the whole request and
   // the previous values stay. The default takes them.
   virtual std::expected<void, PropertyRefusal> applyDuringCapture(std::span<const PropertyValue> values);
 
-  // IMPLEMENT: Prepares a START, on the SDK's main thread, after the SDK's own checks and before capture(): an
-  // error refuses the START with the error as its reason, and capture() is not called. It may describe
-  // the capture's bytes (sink.setDeviceBytes()) and read sink.maxChunkSamples(); it does not write. The
+  // IMPLEMENT: Prepares a START, on the SDK's main thread, within BITOSCOPE_ANSWER_LIMIT_MS, after the SDK's own
+  // checks and before capture(): an error refuses the START with the error as its reason, and capture()
+  // is not called. It may describe the capture's bytes (sink.setDeviceBytes()) and read sink.maxChunkSamples(); it does not write. The
   // default starts every capture.
   virtual std::expected<void, std::string> prepare(const Capture& capture, Sink& sink);
 
@@ -236,7 +246,8 @@ class SignalGenerator {
  public:
   virtual ~SignalGenerator() = default;
 
-  // IMPLEMENT: Turns the outputs in `channelMask` on with `waveform` (an empty name: what CONFIGURE set).
+  // IMPLEMENT: Turns the outputs in `channelMask` on with `waveform` (an empty name: what CONFIGURE set), as all
+  // functions of a generator within BITOSCOPE_ANSWER_LIMIT_MS.
   virtual std::expected<std::string, std::string> start(uint32_t channelMask, const Waveform& waveform) = 0;
   // IMPLEMENT: Turns the outputs in `channelMask` off.
   virtual std::expected<std::string, std::string> stop(uint32_t channelMask) = 0;
@@ -259,8 +270,8 @@ struct FacetInfo {
   std::vector<uint8_t> info;  // IMPLEMENT: a description in your facet's own format, sent to the host as is
 };
 
-// IMPLEMENT: What Session::command() answers: ok false fails the command with the message; the payload is in your
-// facet's own format.
+// IMPLEMENT: What Session::command() answers, within BITOSCOPE_ANSWER_LIMIT_MS: ok false fails the command with the
+// message; the payload is in your facet's own format.
 struct CommandAnswer {
   bool ok = true;
   std::string message;
@@ -390,6 +401,16 @@ class Progress {
   bitoscope_progress* progress_;
 };
 
+class CoreKeeper {
+ public:
+  CoreKeeper();
+  CoreKeeper(CoreKeeper&&) noexcept = default;
+  ~CoreKeeper();
+
+ private:
+  std::jthread thread_;
+};
+
 class Finder {
  public:
   Finder() = default;
@@ -404,10 +425,12 @@ class Finder {
 
 // IMPLEMENT: Not USB: every device present (bitoscope_enumerate_fn); an error: devices could not be looked for.
 using EnumerateFunction = std::function<std::expected<std::vector<EnumeratedDevice>, std::string>(const Connection&)>;
-// IMPLEMENT: Describes the found device in `device`: its name, optionally its serial number, and its facets.
+// IMPLEMENT: Describes the found device in `device`: its name, optionally its serial number, and its facets, within
+// BITOSCOPE_START_LIMIT_MS.
 using IdentifyFunction = std::function<std::expected<void, DeviceFailure>(const FoundDevice& found, Device& device)>;
 // IMPLEMENT: Opens the device for the session, after identify described it, and returns the session that runs its
-// facets; may set `device`'s name and serial number again and report progress meanwhile.
+// facets; may set `device`'s name and serial number again and report progress meanwhile, which starts
+// BITOSCOPE_START_LIMIT_MS anew.
 using OpenFunction = std::function<std::expected<std::unique_ptr<Session>, DeviceFailure>(
     const FoundDevice& found, Device& device, Progress& progress)>;
 // IMPLEMENT: True when another program holds the device; asked without using it.

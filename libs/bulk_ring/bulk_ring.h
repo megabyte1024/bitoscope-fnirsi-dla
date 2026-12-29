@@ -10,9 +10,12 @@
 #include <cstdint>
 #include <expected>
 #include <functional>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
+
+#include "ring_objects.h"
 
 namespace bitoscope::bulk_ring {
 
@@ -22,8 +25,8 @@ inline constexpr uint32_t kLayoutVersion = 5;
 inline constexpr size_t kCacheLineBytes = 64;
 inline constexpr size_t kPayloadAlignment = 64;
 
-// WHY: kMaxNameLength is macOS's PSHMNAMLEN (31); whether macOS counts shm_open's leading slash was not checked.
-inline constexpr size_t kMaxNameLength = 31;
+inline constexpr size_t kMaxNameLengthOnMacos = 31;
+inline constexpr size_t kMaxNameLength = kMaxNameLengthOnMacos;
 
 inline constexpr size_t kReasonBytes = 92;
 
@@ -31,14 +34,11 @@ inline constexpr uint64_t kDefaultStaleAfterMs = 5000;
 
 inline constexpr uint64_t kMaxWakeWaitMs = 50;
 
-// WHY: 8 ms: under half a frame of a 60 Hz live view; 64 slots x 8 ms still outlast the ~30 ms a woken host
-// waits for a core on a busy PC, and at 5 Gbit/s a 4 MiB slot fills in 6.7 ms.
 inline constexpr uint32_t kDefaultFlushAfterMs = 8;
+inline constexpr uint32_t kWakeUpOfHostOnBusyComputerMs = 30;
 
 enum class ProducerState : uint32_t { Attached = 0, Ended = 1, Failed = 2 };
 
-// WHY: FailureKind is not range-checked: a reader takes a kind it does not know as Unspecified, so kinds can be
-// added without a layout version. A kind's number is never reused.
 enum class FailureKind : uint32_t {
   Unspecified = 0,
   RingFull = 1,
@@ -152,9 +152,8 @@ static_assert(offsetof(ChunkRecord, sample_rate_milli_hz) == 24);
 static_assert(offsetof(ChunkRecord, capture_id) == 32);
 static_assert(offsetof(ChunkRecord, payload_bytes) == 40);
 
-// WHY: Atomics on shared memory must be lock-free: a locking one takes a process-local lock and does not synchronise.
-static_assert(std::atomic_ref<uint64_t>::is_always_lock_free);
-static_assert(std::atomic_ref<uint32_t>::is_always_lock_free);
+static_assert(std::atomic_ref<uint64_t>::is_always_lock_free, "lock of atomic would be local to one process");
+static_assert(std::atomic_ref<uint32_t>::is_always_lock_free, "lock of atomic would be local to one process");
 static_assert(offsetof(ControlBlock, producer) % std::atomic_ref<uint64_t>::required_alignment == 0);
 static_assert(offsetof(ControlBlock, consumer) % std::atomic_ref<uint64_t>::required_alignment == 0);
 static_assert(offsetof(ProducerLine, producer_state) % std::atomic_ref<uint32_t>::required_alignment == 0);
@@ -163,7 +162,6 @@ static_assert(offsetof(ConsumerLine, consumer_state) % std::atomic_ref<uint32_t>
 static_assert(offsetof(ConsumerLine, consumer_waiting) % std::atomic_ref<uint32_t>::required_alignment == 0);
 static_assert(offsetof(ConsumerLine, consumer_heartbeat_ms) % std::atomic_ref<uint64_t>::required_alignment == 0);
 
-// WHY: Caller keeps bytes below 2^64 - 63: rounding up would wrap.
 constexpr uint64_t padded(uint64_t bytes) {
   return (bytes + kPayloadAlignment - 1) / kPayloadAlignment * kPayloadAlignment;
 }
@@ -264,6 +262,7 @@ struct Timing {
 };
 
 std::string makeRingName();
+std::string makeRingNameFrom(uint64_t random);
 
 std::string wakeObjectName(std::string_view ring_name);
 
@@ -279,18 +278,18 @@ class BulkRing {
 
   static std::expected<BulkRing, std::string> open(std::string_view name, Timing timing = {});
 
-  BulkRing(BulkRing&& other) noexcept;
+  BulkRing(BulkRing&&) noexcept = default;
   BulkRing& operator=(BulkRing&& other) noexcept;
-  BulkRing(const BulkRing&) = delete;
-  BulkRing& operator=(const BulkRing&) = delete;
   ~BulkRing();
 
   const std::string& name() const { return name_; }
-  uint32_t slotCount() const { return slot_count_; }
-  uint64_t slotPayloadBytes() const { return slot_payload_bytes_; }
+  uint32_t slotCount() const { return checked_slot_count_; }
+  uint64_t slotPayloadBytes() const { return checked_slot_payload_bytes_; }
   uint64_t captureId() const { return capture_id_; }
   uint32_t flushAfterMs() const { return flush_after_ms_; }
-  size_t mappingBytes() const { return mapping_bytes_; }
+  size_t mappingBytes() const { return mapping_.bytes(); }
+
+  void removeNames() noexcept;
 
   uint64_t nowMs() const;
 
@@ -337,9 +336,8 @@ class BulkRing {
  private:
   friend struct BulkRingTestAccess;
 
-  BulkRing(std::string name, uint8_t* base, size_t mapping_bytes, void* native_handle, bool owner,
-           Timing timing);
-  void releaseMapping() noexcept;
+  BulkRing(std::string name, SharedMapping mapping, WakeObject wake, WakeObject producer_wake,
+           std::optional<CreatorRole> created_as, Timing timing);
   void abandonProduction() noexcept;
   uint64_t endOfLastCommit() const;
 
@@ -356,20 +354,14 @@ class BulkRing {
   void blockUntilRoom(uint64_t timeout_ms);
 
   std::string name_;
-  uint8_t* base_ = nullptr;
-  size_t mapping_bytes_ = 0;
-  void* native_handle_ = nullptr;
-  void* wake_ = nullptr;
-  std::string wake_name_;
-  void* producer_wake_ = nullptr;
-  std::string producer_wake_name_;
-  bool owner_ = false;
-  CreatorRole creator_role_ = CreatorRole::Consumer;
+  SharedMapping mapping_;
+  WakeObject wake_;
+  WakeObject producer_wake_;
+  std::optional<CreatorRole> created_as_;
   Timing timing_;
 
-  // WHY: Geometry is read once and never re-read from the mapping: the other process could change it after a check.
-  uint32_t slot_count_ = 0;
-  uint64_t slot_payload_bytes_ = 0;
+  uint32_t checked_slot_count_ = 0;
+  uint64_t checked_slot_payload_bytes_ = 0;
   uint64_t capture_id_ = 0;
   uint32_t flush_after_ms_ = kDefaultFlushAfterMs;
 
@@ -395,8 +387,6 @@ class BulkRing {
   Filling filling_;
   Reading reading_;
 
-  // WHY: TEST ONLY: tests pin a woken wait by counting, because a wall-clock bound on a loaded scheduler
-  // measures the scheduler. `lost` stays 0 however loaded the machine is.
   struct WaitCounters {
     uint64_t blocks = 0;
     uint64_t timeouts = 0;

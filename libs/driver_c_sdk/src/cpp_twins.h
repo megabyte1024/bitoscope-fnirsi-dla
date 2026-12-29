@@ -5,6 +5,7 @@
 #pragma once
 
 #include <cstddef>
+#include <deque>
 #include <string>
 #include <vector>
 
@@ -30,7 +31,7 @@ class CProperties {
     std::vector<const char*> names;
   };
 
-  std::vector<Entry> entries_;
+  std::deque<Entry> entries_that_stay_in_place_;
   std::vector<bitoscope_property> c_;
   std::string error_;
 };
@@ -47,6 +48,7 @@ class CLogicAnalyzer {
  private:
   CProperties properties_;
   std::vector<bitoscope_channel_preset> presets_;
+  std::vector<bitoscope_rate_group> rate_groups_;
   bitoscope_logic_analyzer c_{};
 };
 

@@ -19,6 +19,7 @@
 namespace bitoscope::ipc::firmware {
 
 inline constexpr std::string_view kFacetName = "firmware_update";
+inline constexpr uint32_t kFacetMajor = 1;
 
 enum class Running : uint16_t { program = 0, bootloader = 1 };
 
@@ -27,7 +28,6 @@ struct FirmwareUpdateInfo {
   std::string model;
   std::vector<std::string> modelChoices;
   std::string fileDescription;
-  std::vector<std::string> imageNames;
   uint32_t estimatedSeconds = 0;
   bool operator==(const FirmwareUpdateInfo&) const = default;
 };
@@ -118,6 +118,8 @@ struct Finished {
   std::string message;
   bool canCapture = true;
   uint32_t attempts = 0;
+  std::string deviceId{};
+  bool replugBeforeCapture = false;
   bool operator==(const Finished&) const = default;
 };
 

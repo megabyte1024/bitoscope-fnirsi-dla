@@ -5,11 +5,14 @@
 #include "dla_session.h"
 
 #include <atomic>
+#include <cstdint>
 #include <cstdio>
+#include <format>
 #include <utility>
 
 #include "cli_drivers.h"
 #include "ipc_messages.h"
+#include "pipe_driver_host.h"
 
 namespace fnirsi::tools {
 
@@ -42,36 +45,38 @@ std::expected<std::unique_ptr<DlaSession>, std::string> DlaSession::open(const D
   host_options.onLog = [](std::string_view driver_device_id, const ipc::LogEvent& event) {
     printErrLine(bitoscope::cli::formatLogLine(driver_device_id, event));
   };
-  host_options.onClosed = [closing = session->closing_](std::string_view driver_device_id, std::string_view reason) {
-    if (!closing->load()) printErrLine("driver '" + std::string(driver_device_id) + "' ended: " + std::string(reason));
+  host_options.onClosed = [closing = session->closing_](std::string_view driver_device_id,
+                                                         [[maybe_unused]] std::uint64_t opening,
+                                                         std::string_view reason) {
+    if (!closing->load()) printErrLine(std::format("driver '{}' ended: {}", driver_device_id, reason));
   };
-  session->host_ = std::make_unique<host::PipeDriverHost>(std::move(host_options));
+  const host::PipeDriverHost driver_host(std::move(host_options));
 
-  auto device = bitoscope::cli::openDevice(*session->host_, kDlaDriver, options.device_id, options.driver_dir);
-  if (!device) return std::unexpected(device.error());
-  session->device_ = std::move(*device);
+  auto opened = bitoscope::cli::openDevice(driver_host, kDlaDriver, options.device_id, options.driver_dir);
+  if (!opened) return std::unexpected(opened.error());
+  session->device_ = std::move(opened->session);
+  session->link_ = std::move(opened->link);
   const std::string& id = session->device_.driver_device_id;
 
   const ipc::FacetInfo* la = findFacet(session->device_.device, host::pipe::kLaAcquisitionFacetName);
   const ipc::FacetInfo* siggen = findFacet(session->device_.device, host::pipe::kSiggenFacetName);
   if (la == nullptr || siggen == nullptr) {
-    return std::unexpected("driver '" + id + "' does not report both '" +
-                           std::string(host::pipe::kSiggenFacetName) + "' and '" +
-                           std::string(host::pipe::kLaAcquisitionFacetName) + "'");
+    return std::unexpected(std::format("driver '{}' does not report both '{}' and '{}'", id,
+                                       host::pipe::kSiggenFacetName, host::pipe::kLaAcquisitionFacetName));
   }
   for (const ipc::FacetInfo* facet : {la, siggen}) {
     if (!facet->unusable.empty()) {
-      return std::unexpected("driver '" + id + "': its " + facet->name + " cannot be used: " + facet->unusable);
+      return std::unexpected(std::format("driver '{}': its {} cannot be used: {}", id, facet->name, facet->unusable));
     }
   }
   auto la_caps = host::pipe::LaAcquisitionClient::parseCapabilities(la->info);
-  if (!la_caps) return std::unexpected("driver '" + id + "': " + la_caps.error());
+  if (!la_caps) return std::unexpected(std::format("driver '{}': {}", id, la_caps.error()));
   auto siggen_caps = host::pipe::SiggenClient::parseCapabilities(siggen->info);
-  if (!siggen_caps) return std::unexpected("driver '" + id + "': " + siggen_caps.error());
+  if (!siggen_caps) return std::unexpected(std::format("driver '{}': {}", id, siggen_caps.error()));
 
-  session->la_.emplace(host::FacetClient(*session->host_, id, std::string(host::pipe::kLaAcquisitionFacetName)),
+  session->la_.emplace(host::FacetClient(*session->link_, id, std::string(host::pipe::kLaAcquisitionFacetName)),
                        std::move(*la_caps));
-  session->siggen_.emplace(host::FacetClient(*session->host_, id, std::string(host::pipe::kSiggenFacetName)),
+  session->siggen_.emplace(host::FacetClient(*session->link_, id, std::string(host::pipe::kSiggenFacetName)),
                            std::move(*siggen_caps));
   return session;
 }
@@ -80,22 +85,16 @@ DlaSession::~DlaSession() {
   closing_->store(true);
   siggen_.reset();
   la_.reset();
-  host_.reset();
+  link_.reset();
 }
 
 std::expected<void, std::string> DlaSession::setProperties(std::string_view facet,
                                                               std::span<const ipc::props::PropertyValue> values) {
-  auto set = host_->setProperties(device_.driver_device_id, facet, values);
+  auto set = link_->setProperties(device_.driver_device_id, facet, values);
   if (set) return {};
-  return std::unexpected(set.error().message +
-                         (set.error().property.empty() ? std::string() : " (property " + set.error().property + ")"));
-}
-
-std::optional<std::string> DlaSession::closedReason() const {
-  if (!host_) return std::string("driver is not open");
-  const auto connection = host_->connection(device_.driver_device_id);
-  if (!connection) return std::string("driver is not open");
-  return connection->closedReason();
+  const auto& refusal = set.error();
+  if (refusal.property.empty()) return std::unexpected(refusal.message);
+  return std::unexpected(std::format("{} (property {})", refusal.message, refusal.property));
 }
 
 }

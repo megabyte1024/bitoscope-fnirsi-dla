@@ -5,10 +5,15 @@
 #include "ipc_frame.h"
 
 #include <algorithm>
+#include <format>
 #include <string>
 #include <utility>
 
+#include "numbers_as_text.h"
+
 namespace bitoscope::ipc {
+
+using display_text::withThousands;
 
 namespace {
 
@@ -45,7 +50,8 @@ std::expected<bool, FrameError> FrameReader::fill() {
   auto got = source_.read(std::span<uint8_t>(buffered_.data() + had, kReadChunkBytes));
   if (!got) {
     buffered_.resize(had);
-    return std::unexpected(FrameError{FrameErrorKind::streamFailed, "reading stream failed: " + got.error()});
+    return std::unexpected(FrameError{FrameErrorKind::streamFailed,
+                                      std::format("reading stream failed: {}", got.error())});
   }
   buffered_.resize(had + (std::min)(*got, kReadChunkBytes));
   return *got > 0;
@@ -69,24 +75,24 @@ std::expected<std::optional<std::vector<uint8_t>>, FrameError> FrameReader::next
         ended_ = true;
         return std::optional<std::vector<uint8_t>>{};
       }
-      return fail({FrameErrorKind::truncated, "stream ended inside frame's length (" +
-                                                  std::to_string(available()) + " of " +
-                                                  std::to_string(kFrameHeaderBytes) + " bytes)"});
+      return fail({FrameErrorKind::truncated, std::format("stream ended inside frame's length ({} of {} bytes)",
+                                                          withThousands(available()),
+                                                          withThousands(kFrameHeaderBytes))});
     }
   }
   const uint32_t length = lengthAt(buffered_.data() + consumed_);
   if (length > maxFrameBytes_) {
-    return fail({FrameErrorKind::tooLarge, "frame of " + std::to_string(length) + " bytes is over limit of " +
-                                               std::to_string(maxFrameBytes_) + " bytes"});
+    return fail({FrameErrorKind::tooLarge, std::format("frame of {} bytes is over limit of {} bytes",
+                                                       withThousands(length), withThousands(maxFrameBytes_))});
   }
 
   while (available() < kFrameHeaderBytes + length) {
     auto more = fill();
     if (!more) return fail(more.error());
     if (!*more) {
-      return fail({FrameErrorKind::truncated, "stream ended inside frame (" +
-                                                  std::to_string(available() - kFrameHeaderBytes) + " of " +
-                                                  std::to_string(length) + " bytes)"});
+      return fail({FrameErrorKind::truncated, std::format("stream ended inside frame ({} of {} bytes)",
+                                                          withThousands(available() - kFrameHeaderBytes),
+                                                          withThousands(length))});
     }
   }
   const auto begin = buffered_.begin() + static_cast<std::ptrdiff_t>(consumed_ + kFrameHeaderBytes);
@@ -100,9 +106,9 @@ FrameWriter::FrameWriter(ByteSink& sink, uint32_t maxFrameBytes) : sink_(sink), 
 std::expected<void, FrameError> FrameWriter::checkSize(std::size_t messageBytes) const {
   if (messageBytes == 0) return std::unexpected(FrameError{FrameErrorKind::empty, "empty message is not frame"});
   if (messageBytes > maxFrameBytes_) {
-    return std::unexpected(FrameError{FrameErrorKind::tooLarge, "message of " + std::to_string(messageBytes) +
-                                                                    " bytes is over frame limit of " +
-                                                                    std::to_string(maxFrameBytes_) + " bytes"});
+    return std::unexpected(FrameError{FrameErrorKind::tooLarge, std::format("message of {} bytes is over frame limit "
+                                                                            "of {} bytes", withThousands(messageBytes),
+                                                                            withThousands(maxFrameBytes_))});
   }
   return {};
 }
@@ -117,7 +123,8 @@ std::expected<void, FrameError> FrameWriter::write(std::span<const uint8_t> mess
 std::expected<void, FrameError> FrameWriter::write(const Frame& frame) {
   if (auto fits = checkSize(frame.body().size()); !fits) return fits;
   if (auto wrote = sink_.write(frame.bytes()); !wrote) {
-    return std::unexpected(FrameError{FrameErrorKind::streamFailed, "writing stream failed: " + wrote.error()});
+    return std::unexpected(FrameError{FrameErrorKind::streamFailed,
+                                      std::format("writing stream failed: {}", wrote.error())});
   }
   return {};
 }

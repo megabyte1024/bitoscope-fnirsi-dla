@@ -11,7 +11,6 @@
 
 namespace bitoscope::plugin_ring {
 
-// WHY: Values duplicate SampleEncoding's on purpose: this library does not include the host's header.
 inline constexpr uint32_t kRingEncodingChannelMajor = 1;
 inline constexpr uint32_t kRingEncodingSampleMajor = 2;
 inline constexpr uint32_t kRingEncodingChannelPlanes = 3;

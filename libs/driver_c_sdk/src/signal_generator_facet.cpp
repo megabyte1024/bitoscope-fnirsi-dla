@@ -5,6 +5,7 @@
 #include "signal_generator_facet.h"
 
 #include <exception>
+#include <format>
 #include <string>
 #include <utility>
 #include <variant>
@@ -28,11 +29,10 @@ class SignalGeneratorFacet final : public FacetHandler {
     if (!command) {
       const ipc::DecodeError& error = command.error();
       if (error.kind == ipc::DecodeErrorKind::unknownMember) {
-        return ipc::Refusal{"facet \"" + std::string(siggen::kFacetName) +
-                                "\" does not know this command: this driver's siggen does not know it: " + error.message,
-                            0};
+        return ipc::Refusal{std::format("facet \"{}\" does not know this command: this driver's siggen does not know "
+                                        "it: {}", siggen::kFacetName, error.message)};
       }
-      return ipc::FacetReply{false, "malformed SignalGeneratorCommand payload: " + error.message, {}};
+      return ipc::FacetReply{false, std::format("malformed SignalGeneratorCommand payload: {}", error.message), {}};
     }
     bitoscope_reply reply;
     int status = BITOSCOPE_ERROR;
@@ -48,12 +48,12 @@ class SignalGeneratorFacet final : public FacetHandler {
         status = registration_.stop(registration_.session, command->channelMask, &reply);
       }
     } catch (const std::exception& e) {
-      reply.message = "signal generator's " + what + " function threw: " + e.what();
+      reply.message = std::format("signal generator's {} function threw: {}", what, e.what());
     } catch (...) {
-      reply.message = "signal generator's " + what + " function threw";
+      reply.message = std::format("signal generator's {} function threw", what);
     }
     if (status != BITOSCOPE_OK && reply.message.empty()) {
-      reply.message = "signal generator's " + what + " function failed (status " + std::to_string(status) + ")";
+      reply.message = std::format("signal generator's {} function failed (status {})", what, status);
     }
     return ipc::FacetReply{status == BITOSCOPE_OK, std::move(reply.message), std::move(reply.payload)};
   }

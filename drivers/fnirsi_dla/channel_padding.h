@@ -10,10 +10,8 @@
 
 namespace fnirsi {
 
-inline constexpr uint32_t kCaptureChannels = 16;
+uint32_t paddedChannelCount(uint32_t selected, uint32_t inputs);
 
-uint32_t paddedChannelCount(uint32_t selected);
-
-std::expected<uint32_t, std::string> recordedChannelMask(uint32_t user_mask);
+std::expected<uint32_t, std::string> recordedChannelMask(uint32_t user_mask, uint32_t inputs);
 
 }

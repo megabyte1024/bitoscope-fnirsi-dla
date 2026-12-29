@@ -11,6 +11,7 @@
 #include <charconv>
 #include <cstdio>
 #include <cstring>
+#include <format>
 #include <limits>
 #include <numeric>
 #include <system_error>
@@ -19,6 +20,8 @@
 #if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
 #include <intrin.h>
 #endif
+
+#include "dla_model.h"
 
 namespace fnirsi::tools {
 
@@ -32,14 +35,14 @@ std::optional<uint64_t> multiplied(uint64_t a, uint64_t b) {
 std::expected<uint64_t, std::string> decimal(std::string_view text) {
   uint64_t value = 0;
   if (text.empty() || text.front() < '0' || text.front() > '9') {
-    return std::unexpected("'" + std::string(text) + "' is not whole number");
+    return std::unexpected(std::format("'{}' is not whole number", text));
   }
   const auto [ptr, ec] = std::from_chars(text.data(), text.data() + text.size(), value);
   if (ec == std::errc::result_out_of_range) {
-    return std::unexpected("'" + std::string(text) + "' does not fit in 64 bits");
+    return std::unexpected(std::format("'{}' does not fit in 64 bits", text));
   }
   if (ec != std::errc{} || ptr != text.data() + text.size()) {
-    return std::unexpected("'" + std::string(text) + "' is not whole number");
+    return std::unexpected(std::format("'{}' is not whole number", text));
   }
   return value;
 }
@@ -50,27 +53,27 @@ std::expected<PwmShape, std::string> makePwmShape(uint64_t period_num, uint64_t 
   if (period_num == 0) return std::unexpected(std::string("PWM period of zero samples"));
   if (period_den == 0) return std::unexpected(std::string("PWM period with zero denominator"));
   if (duty_percent < 1 || duty_percent > 99) {
-    return std::unexpected("PWM duty of " + std::to_string(duty_percent) + "%: it must be 1 to 99");
+    return std::unexpected(std::format("PWM duty of {}%: it must be 1 to 99", duty_percent));
   }
   const auto period = multiplied(period_num, 100);
   const auto high = multiplied(period_num, duty_percent);
   const auto den = multiplied(period_den, 100);
   if (!period || !high || !den) {
-    return std::unexpected("PWM period of " + std::to_string(period_num) + "/" + std::to_string(period_den) +
-                           " samples is too large to check exactly");
+    return std::unexpected(std::format("PWM period of {}/{} samples is too large to check exactly", period_num,
+                                       period_den));
   }
   const uint64_t g = std::gcd(std::gcd(*period, *high), *den);
   PwmShape shape{*period / g, *high / g, *den / g};
   if (shape.period_num > kMaxShapeNum || shape.den > kMaxShapeDen) {
-    return std::unexpected("PWM of " + formatSamples(shape.period_num, shape.den) +
-                           " samples per period is beyond checker's exact arithmetic (numerator up to 2^62, "
-                           "denominator up to 2^32)");
+    return std::unexpected(std::format("PWM of {} samples per period is beyond checker's exact arithmetic (numerator "
+                                       "up to 2^62, denominator up to 2^32)",
+                                       formatSamples(shape.period_num, shape.den)));
   }
   if (shape.high_num < shape.den || shape.lowNum() < shape.den) {
-    return std::unexpected("PWM of " + formatSamples(shape.period_num, shape.den) + " samples at " +
-                           std::to_string(duty_percent) + "% has run under one sample (high " +
-                           formatSamples(shape.high_num, shape.den) + ", low " +
-                           formatSamples(shape.lowNum(), shape.den) + ")");
+    return std::unexpected(std::format("PWM of {} samples at {}% has run under one sample (high {}, low {})",
+                                       formatSamples(shape.period_num, shape.den), duty_percent,
+                                       formatSamples(shape.high_num, shape.den),
+                                       formatSamples(shape.lowNum(), shape.den)));
   }
   return shape;
 }
@@ -80,7 +83,7 @@ std::expected<PwmShape, std::string> pwmShapeFor(uint64_t sample_rate_hz, uint64
   if (sample_rate_hz == 0) return std::unexpected(std::string("sample rate of 0 Hz"));
   if (pwm_milli_hz == 0) return std::unexpected(std::string("PWM frequency of 0 Hz"));
   const auto rate_milli_hz = multiplied(sample_rate_hz, 1000);
-  if (!rate_milli_hz) return std::unexpected("sample rate of " + std::to_string(sample_rate_hz) + " Hz is too large");
+  if (!rate_milli_hz) return std::unexpected(std::format("sample rate of {} Hz is too large", sample_rate_hz));
   return makePwmShape(*rate_milli_hz, pwm_milli_hz, duty_percent);
 }
 
@@ -91,7 +94,7 @@ std::expected<std::pair<uint64_t, uint64_t>, std::string> parseSamples(std::stri
   if (slash == std::string_view::npos) return std::pair<uint64_t, uint64_t>{*num, 1};
   const auto den = decimal(text.substr(slash + 1));
   if (!den) return std::unexpected(den.error());
-  if (*den == 0) return std::unexpected("'" + std::string(text) + "' divides by zero");
+  if (*den == 0) return std::unexpected(std::format("'{}' divides by zero", text));
   return std::pair<uint64_t, uint64_t>{*num, *den};
 }
 
@@ -99,39 +102,38 @@ std::string formatSamples(uint64_t num, uint64_t den) {
   if (den == 1) return std::to_string(num);
   char decimal_text[64];
   std::snprintf(decimal_text, sizeof(decimal_text), "%.3f", static_cast<double>(num) / static_cast<double>(den));
-  return std::to_string(num) + "/" + std::to_string(den) + " (" + decimal_text + ")";
+  return std::format("{}/{} ({})", num, den, decimal_text);
 }
 
 std::string describe(const Deviation& d, const PwmShape& shape, uint32_t edge_tolerance, uint32_t run_tolerance) {
-  const std::string where = "channel " + std::to_string(d.channel) + " pulse " + std::to_string(d.pulse) + ": ";
+  const std::string where = std::format("channel {} pulse {}: ", d.channel, d.pulse);
   switch (d.kind) {
     case DeviationKind::EdgeOffPhase: {
       const std::string predicted = d.expected_first == d.expected_last
-                                        ? "sample " + std::to_string(d.expected_first)
-                                        : "samples " + std::to_string(d.expected_first) + "-" +
-                                              std::to_string(d.expected_last);
+                                        ? std::format("sample {}", d.expected_first)
+                                        : std::format("samples {}-{}", d.expected_first, d.expected_last);
       const bool early = d.got < d.expected_first;
       const uint64_t off = early ? d.expected_first - d.got : d.got - d.expected_last;
-      return where + (d.level ? "rising" : "falling") + " edge at sample " + std::to_string(d.got) +
-             ", predicted at " + predicted + " (+-" + std::to_string(edge_tolerance) + "): " + std::to_string(off) +
-             " sample(s) " + (early ? "early" : "late");
+      return std::format("{}{} edge at sample {}, predicted at {} (+-{}): {} sample(s) {}", where,
+                         d.level ? "rising" : "falling", d.got, predicted, edge_tolerance, off,
+                         early ? "early" : "late");
     }
     case DeviationKind::RunLength: {
       const std::string level = d.level ? "high" : "low";
       const std::string expected =
-          d.expected_first != 0 ? std::to_string(d.expected_first) + " +-" + std::to_string(run_tolerance) +
-                                      " (channel's first " + level + " run)"
-                                : formatSamples(d.level ? shape.high_num : shape.lowNum(), shape.den) + " +-" +
-                                      std::to_string(run_tolerance);
-      return where + level + " run of " + std::to_string(d.got) + " samples ending at sample " +
-             std::to_string(d.sample) + ", expected " + expected;
+          d.expected_first != 0 ? std::format("{} +-{} (channel's first {} run)", d.expected_first, run_tolerance,
+                                              level)
+                                : std::format("{} +-{}",
+                                              formatSamples(d.level ? shape.high_num : shape.lowNum(), shape.den),
+                                              run_tolerance);
+      return std::format("{}{} run of {} samples ending at sample {}, expected {}", where, level, d.got, d.sample,
+                         expected);
     }
     case DeviationKind::NoEdge:
-      return where + "no edge for more than one period (" + formatSamples(shape.period_num, shape.den) +
-             " samples): " + (d.level ? "high" : "low") + " run reached " + std::to_string(d.got) +
-             " samples at sample " + std::to_string(d.sample);
+      return std::format("{}no edge for more than one period ({} samples): {} run reached {} samples at sample {}",
+                         where, formatSamples(shape.period_num, shape.den), d.level ? "high" : "low", d.got, d.sample);
   }
-  return where + "unknown deviation";
+  return std::format("{}unknown deviation", where);
 }
 
 std::optional<Deviation> ChannelReport::firstDeviation() const {
@@ -158,8 +160,8 @@ namespace {
 static_assert(std::endian::native == std::endian::little,
               "byte lane i of word loaded from payload is bits 8i to 8i+7");
 
-// WHY: tolerance * den must stay far inside 64 bits (den is at most 2^32).
 constexpr uint32_t kMaxTolerance = 1'000'000;
+static_assert(kMaxTolerance <= std::numeric_limits<int64_t>::max() / 4 / kMaxShapeDen);
 constexpr int kSpins = 256;
 
 int64_t floorDiv(int64_t a, int64_t b) {
@@ -187,7 +189,6 @@ void cpuRelax() {
 #endif
 }
 
-// WHY: Phase arithmetic carries m * P as base_int + base_rem / den, so no large product can overflow.
 class PhaseLock {
  public:
   explicit PhaseLock(const PwmShape& shape)
@@ -261,7 +262,6 @@ class ChannelTracker {
         stuck_len_(checked.shape.period_num / checked.shape.den) {
     report_.channel = checked.channel;
     report_.shape = checked.shape;
-    // WHY: Window bounds use integer division on num and den, never a product of a run, to avoid overflow.
     const int64_t den = static_cast<int64_t>(checked.shape.den);
     const int64_t tol = static_cast<int64_t>(run_tolerance) * den;
     const int64_t high = static_cast<int64_t>(checked.shape.high_num);
@@ -375,7 +375,7 @@ class GroupScanner {
  public:
   explicit GroupScanner(uint32_t num_channels)
       : n_(num_channels),
-        by_word_(8 % num_channels == 0 || num_channels == 16),
+        by_word_(std::has_single_bit(num_channels)),
         block_bytes_((std::max)(num_channels, 8u)),
         words_(block_bytes_ / 8),
         bytes_per_lane_(block_bytes_ / num_channels),
@@ -508,12 +508,13 @@ class GroupScanner {
   uint32_t bytes_per_lane_;
   uint32_t samples_per_block_;
   std::vector<Lane> lanes_;
-  std::array<uint64_t, 2> mask_{};
-  std::array<uint64_t, 2> level_{};
+  static constexpr size_t kMostWords = kMostDlaInputs / 8;
+  std::array<uint64_t, kMostWords> mask_{};
+  std::array<uint64_t, kMostWords> level_{};
   bool started_ = false;
 };
 
-bool supportedChannelCount(uint32_t n) { return n >= 1 && n <= 16; }
+bool supportedChannelCount(uint32_t n) { return n >= 1 && n <= kMostDlaInputs; }
 
 }
 
@@ -528,7 +529,6 @@ struct PwmStreamChecker::Impl {
   uint64_t next_sample = 0;
   std::optional<StreamError> stream_error;
 
-  // WHY: Workers read job_* after acquiring new generation; last worker's pending == 0 publishes trackers.
   std::vector<std::thread> threads;
   std::atomic<uint64_t> generation{0};
   std::atomic<uint32_t> pending{0};
@@ -592,43 +592,37 @@ struct PwmStreamChecker::Impl {
   std::optional<StreamError> checkHeader(const bitoscope::bulk_ring::ChunkHeader& h, size_t payload_size) const {
     const auto bad = [&](const std::string& message) {
       return StreamError{StreamError::Kind::BadHeader, chunks, next_sample, h.first_sample_index,
-                         "chunk " + std::to_string(chunks) + ": " + message};
+                         std::format("chunk {}: {}", chunks, message)};
     };
     const uint32_t n = config.num_channels;
     if (h.num_channels != n) {
-      return bad("it carries " + std::to_string(h.num_channels) + " channels, check expects " + std::to_string(n));
+      return bad(std::format("it carries {} channels, check expects {}", h.num_channels, n));
     }
     if (h.encoding != kChannelMajorPackedEncoding) {
-      return bad("encoding " + std::to_string(h.encoding) + ", not CHANNEL_MAJOR_PACKED (" +
-                 std::to_string(kChannelMajorPackedEncoding) + ")");
+      return bad(std::format("encoding {}, not CHANNEL_MAJOR_PACKED ({})", h.encoding, kChannelMajorPackedEncoding));
     }
     if (h.sample_rate_milli_hz != config.sample_rate_milli_hz) {
-      return bad("rate of " + std::to_string(h.sample_rate_milli_hz) + " mHz, check expects " +
-                 std::to_string(config.sample_rate_milli_hz));
+      return bad(std::format("rate of {} mHz, check expects {}", h.sample_rate_milli_hz, config.sample_rate_milli_hz));
     }
     if (config.capture_id && h.capture_id != *config.capture_id) {
-      return bad("capture id " + std::to_string(h.capture_id) + ", check expects " +
-                 std::to_string(*config.capture_id));
+      return bad(std::format("capture id {}, check expects {}", h.capture_id, *config.capture_id));
     }
     if (h.payload_bytes != payload_size) {
-      return bad("header says " + std::to_string(h.payload_bytes) + " payload bytes, slot holds " +
-                 std::to_string(payload_size));
+      return bad(std::format("header says {} payload bytes, slot holds {}", h.payload_bytes, payload_size));
     }
     if (payload_size % n != 0) {
-      return bad(std::to_string(payload_size) + " payload bytes are not whole rounds of " + std::to_string(n) +
-                 " channels");
+      return bad(std::format("{} payload bytes are not whole rounds of {} channels", payload_size, n));
     }
     if (h.num_samples != payload_size / n * 8) {
-      return bad("header says " + std::to_string(h.num_samples) + " samples per channel, payload holds " +
-                 std::to_string(payload_size / n * 8));
+      return bad(std::format("header says {} samples per channel, payload holds {}", h.num_samples,
+                             payload_size / n * 8));
     }
     if (h.first_sample_index != next_sample) {
       const bool gap = h.first_sample_index > next_sample;
       const uint64_t by = gap ? h.first_sample_index - next_sample : next_sample - h.first_sample_index;
       return StreamError{StreamError::Kind::Discontinuity, chunks, next_sample, h.first_sample_index,
-                         "chunk " + std::to_string(chunks) + " starts at sample " +
-                             std::to_string(h.first_sample_index) + " where sample " + std::to_string(next_sample) +
-                             " was due: " + std::to_string(by) + " samples " + (gap ? "missing" : "repeated")};
+                         std::format("chunk {} starts at sample {} where sample {} was due: {} samples {}", chunks,
+                                     h.first_sample_index, next_sample, by, gap ? "missing" : "repeated")};
     }
     return std::nullopt;
   }
@@ -637,31 +631,30 @@ struct PwmStreamChecker::Impl {
 std::expected<std::unique_ptr<PwmStreamChecker>, std::string> PwmStreamChecker::create(PwmCheckConfig config) {
   const uint32_t n = config.num_channels;
   if (!supportedChannelCount(n)) {
-    return std::unexpected("stream of " + std::to_string(n) + " channels: check reads 1 to 16");
+    return std::unexpected(std::format("stream of {} channels: check reads 1 to {}", n, kMostDlaInputs));
   }
   if (config.sample_rate_milli_hz == 0) return std::unexpected(std::string("sample rate of 0"));
   if (config.channels.empty()) return std::unexpected(std::string("no channel to check"));
   if (config.edge_tolerance > kMaxTolerance || config.run_tolerance > kMaxTolerance) {
-    return std::unexpected("tolerance over " + std::to_string(kMaxTolerance) + " samples");
+    return std::unexpected(std::format("tolerance over {} samples", kMaxTolerance));
   }
   std::vector<bool> taken(n, false);
   for (const auto& c : config.channels) {
     if (c.channel >= n) {
-      return std::unexpected("channel " + std::to_string(c.channel) + " is not in stream of " + std::to_string(n));
+      return std::unexpected(std::format("channel {} is not in stream of {}", c.channel, n));
     }
-    if (taken[c.channel]) return std::unexpected("channel " + std::to_string(c.channel) + " is given twice");
+    if (taken[c.channel]) return std::unexpected(std::format("channel {} is given twice", c.channel));
     taken[c.channel] = true;
     const PwmShape& s = c.shape;
     if (s.den == 0 || s.period_num == 0 || s.den > kMaxShapeDen || s.period_num > kMaxShapeNum ||
         s.high_num < s.den || s.high_num > s.period_num || s.lowNum() < s.den) {
-      return std::unexpected("channel " + std::to_string(c.channel) +
-                             ": not PWM shape that check can use (zero, run under one sample, or past its exact "
-                             "arithmetic); make it with makePwmShape()");
+      return std::unexpected(std::format("channel {}: not PWM shape that check can use (zero, run under one sample, "
+                                         "or past its exact arithmetic); make it with makePwmShape()", c.channel));
     }
   }
   if (config.workers > config.channels.size()) {
-    return std::unexpected(std::to_string(config.workers) + " workers for " + std::to_string(config.channels.size()) +
-                           " channels: at most one worker per channel");
+    return std::unexpected(std::format("{} workers for {} channels: at most one worker per channel", config.workers,
+                                       config.channels.size()));
   }
 
   auto impl = std::make_unique<Impl>();
@@ -679,7 +672,7 @@ std::expected<std::unique_ptr<PwmStreamChecker>, std::string> PwmStreamChecker::
     for (uint32_t w = 0; w < im.config.workers; ++w) im.threads.emplace_back([&im, w] { im.work(w); });
   } catch (const std::system_error& e) {
     im.stopWorkers();
-    return std::unexpected("cannot start checker's worker threads: " + std::string(e.what()));
+    return std::unexpected(std::format("cannot start checker's worker threads: {}", e.what()));
   }
   return std::unique_ptr<PwmStreamChecker>(new PwmStreamChecker(std::move(impl)));
 }

@@ -36,11 +36,6 @@ namespace {
 constexpr GUID kWchInterface = {0x5e7f6bdf, 0x1ce5, 0x4d78, {0xbb, 0xcf, 0xd2, 0x0c, 0x44, 0x32, 0x9f, 0x7d}};
 constexpr ULONG kUsbDeviceFilter = CM_GETIDLIST_FILTER_ENUMERATOR | CM_GETIDLIST_FILTER_PRESENT;
 
-struct Placement {
-  std::vector<uint32_t> addresses;
-  std::string rootHub;
-};
-
 std::string narrow(std::wstring_view text) {
   if (text.empty()) return {};
   const int size = WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0, nullptr,
@@ -84,22 +79,18 @@ std::string stringProperty(DEVINST node, const DEVPROPKEY& key) {
   return narrow(text);
 }
 
-std::optional<Placement> placementOf(DEVINST device) {
-  Placement placement;
+std::optional<std::vector<uint32_t>> addressesUpToRootHub(DEVINST device) {
+  std::vector<uint32_t> addresses;
   DEVINST node = device;
   for (size_t tier = 0; tier < kMaxWindowsUsbPortDepth; ++tier) {
     const auto address = uint32Property(node, DEVPKEY_Device_Address);
     if (!address) return std::nullopt;
-    placement.addresses.push_back(*address);
+    addresses.push_back(*address);
     DEVINST parent = 0;
     if (CM_Get_Parent(&parent, node, 0) != CR_SUCCESS) return std::nullopt;
     const auto parentId = instanceIdOf(parent);
     if (!parentId) return std::nullopt;
-    std::string narrowed = narrow(*parentId);
-    if (isUsbRootHubInstanceId(narrowed)) {
-      placement.rootHub = std::move(narrowed);
-      return placement;
-    }
+    if (isUsbRootHubInstanceId(narrow(*parentId))) return addresses;
     node = parent;
   }
   return std::nullopt;
@@ -166,9 +157,9 @@ std::expected<std::vector<WindowsUsbDevice>, std::string> listWindowsUsbDevices(
     if (!identity) continue;
     DEVINST node = 0;
     if (CM_Locate_DevNodeW(&node, id, CM_LOCATE_DEVNODE_NORMAL) != CR_SUCCESS) continue;
-    const auto placement = placementOf(node);
-    if (!placement) continue;
-    auto ports = portPathOfAddresses(placement->addresses);
+    const auto addresses = addressesUpToRootHub(node);
+    if (!addresses) continue;
+    auto ports = portPathOfAddresses(*addresses);
     if (!ports) continue;
 
     WindowsUsbDevice device;
@@ -176,7 +167,6 @@ std::expected<std::vector<WindowsUsbDevice>, std::string> listWindowsUsbDevices(
     device.vendorId = identity->vendorId;
     device.productId = identity->productId;
     device.ports = std::move(*ports);
-    device.rootHub = placement->rootHub;
     device.service = stringProperty(node, DEVPKEY_Device_Service);
     if (usbPathKindOfService(device.service) == UsbPathKind::wch) device.wchDevicePath = wchInterfacePath(id);
     devices.push_back(std::move(device));

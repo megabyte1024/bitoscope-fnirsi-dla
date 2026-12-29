@@ -7,35 +7,22 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <format>
 #include <limits>
+#include <memory>
 #include <random>
-#include <system_error>
 #include <thread>
 #include <utility>
-
-#if defined(_WIN32)
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
-#include <cerrno>
-#include <ctime>
-#include <fcntl.h>
-#include <semaphore.h>
-#include <sys/mman.h>
-#include <sys/stat.h>
-#include <unistd.h>
-#endif
 
 #if defined(_M_X64) || defined(_M_IX86) || defined(__x86_64__) || defined(__i386__)
 #include <immintrin.h>
 #endif
 
+#include "numbers_as_text.h"
+
 namespace bitoscope::bulk_ring {
+
+using display_text::withThousands;
 
 namespace {
 
@@ -54,9 +41,9 @@ void storeRelease(T& word, T value) {
   std::atomic_ref<T>(word).store(value, std::memory_order_release);
 }
 
-// WHY: Wake-up handshake (store then load on each side) needs one total order: sequentially consistent.
 template <typename T>
 T loadSeqCst(T& word) {
+  // WHY: Acquire is too weak: each side of the wake-up stores and then loads, which needs one total order.
   return std::atomic_ref<T>(word).load(std::memory_order_seq_cst);
 }
 
@@ -65,11 +52,7 @@ void storeSeqCst(T& word, T value) {
   std::atomic_ref<T>(word).store(value, std::memory_order_seq_cst);
 }
 
-constexpr auto kSemaphorePollInterval = std::chrono::microseconds(50);
 constexpr auto kFailedWaitPause = std::chrono::milliseconds(1);
-
-// WHY: Waiting never sleeps or yields: a sleep costs a whole OS timer tick, a yield on a busy machine a whole
-// quantum (both measured). Spin a few microseconds, then block on the wake-up object.
 
 void spinHint() {
 #if defined(_M_X64) || defined(_M_IX86) || defined(__x86_64__) || defined(__i386__)
@@ -94,7 +77,7 @@ class Backoff {
   unsigned round_ = 0;
 };
 
-std::string inQuotes(std::string_view name) { return "\"" + std::string(name) + "\""; }
+std::string inQuotes(std::string_view name) { return std::format("\"{}\"", name); }
 
 std::string hex64(uint64_t v) {
   static constexpr char kDigits[] = "0123456789abcdef";
@@ -110,15 +93,15 @@ std::expected<void, std::string> checkName(std::string_view name) {
     return std::unexpected("ring name must not be empty");
   }
   if (name.size() > kMaxNameLength) {
-    return std::unexpected("ring name " + inQuotes(name) + " is " + std::to_string(name.size()) +
-                           " characters long; at most " + std::to_string(kMaxNameLength) + " are allowed");
+    return std::unexpected(std::format("ring name {} is {} characters long; at most {} are allowed", inQuotes(name),
+                                       name.size(), kMaxNameLength));
   }
   for (const char ch : name) {
     const bool ok = (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') ||
                     ch == '-' || ch == '_' || ch == '.';
     if (!ok) {
-      return std::unexpected("ring name " + inQuotes(name) +
-                             " has character other than A-Z, a-z, 0-9, '-', '_' and '.'");
+      return std::unexpected(std::format("ring name {} has character other than A-Z, a-z, 0-9, '-', '_' and '.'",
+                                         inQuotes(name)));
     }
   }
   return {};
@@ -133,8 +116,8 @@ std::expected<uint64_t, std::string> mappingBytesFor(uint64_t slot_count, uint64
   }
   constexpr uint64_t kLimit =
       (std::min)(uint64_t{std::numeric_limits<size_t>::max()}, std::numeric_limits<uint64_t>::max());
-  const std::string overflow = std::to_string(slot_count) + " slots of " + std::to_string(slot_payload_bytes) +
-                               " payload bytes do not fit in address space";
+  const std::string overflow = std::format("{} slots of {} payload bytes do not fit in address space",
+                                           withThousands(slot_count), withThousands(slot_payload_bytes));
   if (slot_payload_bytes > kLimit - kPayloadAlignment - layout::kSlotFixedBytes) {
     return std::unexpected(overflow);
   }
@@ -151,300 +134,6 @@ uint64_t steadyNowMs() {
                                    .count());
 }
 
-struct Mapping {
-  uint8_t* base = nullptr;
-  size_t bytes = 0;
-  void* handle = nullptr;
-};
-
-#if defined(_WIN32)
-
-std::string systemMessage(DWORD code) {
-  std::string text = std::system_category().message(static_cast<int>(code));
-  while (!text.empty() && (text.back() == '\n' || text.back() == '\r' || text.back() == ' ')) {
-    text.pop_back();
-  }
-  return text + " (error " + std::to_string(code) + ")";
-}
-
-std::wstring objectName(std::string_view name) { return L"Local\\" + std::wstring(name.begin(), name.end()); }
-
-std::expected<Mapping, std::string> createMapping(std::string_view name, uint64_t bytes) {
-  const std::wstring object = objectName(name);
-  HANDLE section = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE,
-                                      static_cast<DWORD>(bytes >> 32), static_cast<DWORD>(bytes & 0xFFFFFFFFu),
-                                      object.c_str());
-  if (section == nullptr) {
-    const DWORD error = GetLastError();
-    return std::unexpected("cannot create ring " + inQuotes(name) + " of " + std::to_string(bytes) +
-                           " bytes: " + systemMessage(error));
-  }
-  if (GetLastError() == ERROR_ALREADY_EXISTS) {
-    CloseHandle(section);
-    return std::unexpected("cannot create ring " + inQuotes(name) + ": mapping of that name already exists");
-  }
-  void* view = MapViewOfFile(section, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, static_cast<SIZE_T>(bytes));
-  if (view == nullptr) {
-    const DWORD error = GetLastError();
-    CloseHandle(section);
-    return std::unexpected("cannot map ring " + inQuotes(name) + " of " + std::to_string(bytes) +
-                           " bytes: " + systemMessage(error));
-  }
-  return Mapping{static_cast<uint8_t*>(view), static_cast<size_t>(bytes), section};
-}
-
-std::expected<Mapping, std::string> openMapping(std::string_view name) {
-  const std::wstring object = objectName(name);
-  HANDLE section = OpenFileMappingW(FILE_MAP_READ | FILE_MAP_WRITE, FALSE, object.c_str());
-  if (section == nullptr) {
-    const DWORD error = GetLastError();
-    if (error == ERROR_FILE_NOT_FOUND) {
-      return std::unexpected("there is no ring named " + inQuotes(name));
-    }
-    return std::unexpected("cannot open ring " + inQuotes(name) + ": " + systemMessage(error));
-  }
-  // WHY: Size comes from the view: Windows has no documented call for a section's size, VirtualQuery gives it.
-  void* view = MapViewOfFile(section, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, 0);
-  if (view == nullptr) {
-    const DWORD error = GetLastError();
-    CloseHandle(section);
-    return std::unexpected("cannot map ring " + inQuotes(name) + ": " + systemMessage(error));
-  }
-  MEMORY_BASIC_INFORMATION info{};
-  if (VirtualQuery(view, &info, sizeof(info)) == 0) {
-    const DWORD error = GetLastError();
-    UnmapViewOfFile(view);
-    CloseHandle(section);
-    return std::unexpected("cannot size ring " + inQuotes(name) + ": " + systemMessage(error));
-  }
-  return Mapping{static_cast<uint8_t*>(view), static_cast<size_t>(info.RegionSize), section};
-}
-
-void closeMapping(uint8_t* base, [[maybe_unused]] size_t bytes, void* handle, [[maybe_unused]] std::string_view name,
-                  [[maybe_unused]] bool owner) noexcept {
-  UnmapViewOfFile(base);
-  if (handle != nullptr) {
-    CloseHandle(handle);
-  }
-}
-
-std::wstring wakeObject(std::string_view wake_name) {
-  return L"Local\\" + std::wstring(wake_name.begin(), wake_name.end());
-}
-
-std::expected<void*, std::string> createWake(std::string_view ring_name, std::string_view wake_name) {
-  const std::wstring object = wakeObject(wake_name);
-  HANDLE event = CreateEventW(nullptr, FALSE, FALSE, object.c_str());
-  if (event == nullptr) {
-    const DWORD error = GetLastError();
-    return std::unexpected("cannot create wake-up event " + inQuotes(wake_name) + " of ring " +
-                           inQuotes(ring_name) + ": " + systemMessage(error));
-  }
-  if (GetLastError() == ERROR_ALREADY_EXISTS) {
-    CloseHandle(event);
-    return std::unexpected("cannot create ring " + inQuotes(ring_name) + ": its wake-up event " +
-                           inQuotes(wake_name) + " already exists");
-  }
-  return static_cast<void*>(event);
-}
-
-std::expected<void*, std::string> openWake(std::string_view ring_name, std::string_view wake_name) {
-  const std::wstring object = wakeObject(wake_name);
-  HANDLE event = OpenEventW(SYNCHRONIZE | EVENT_MODIFY_STATE, FALSE, object.c_str());
-  if (event == nullptr) {
-    const DWORD error = GetLastError();
-    return std::unexpected("ring " + inQuotes(ring_name) + ": cannot open its wake-up event " +
-                           inQuotes(wake_name) + ": " + systemMessage(error));
-  }
-  return static_cast<void*>(event);
-}
-
-void closeWake(void* wake, [[maybe_unused]] std::string_view wake_name, [[maybe_unused]] bool owner) noexcept {
-  CloseHandle(wake);
-}
-
-void signalWake(void* wake) noexcept { SetEvent(wake); }
-
-enum class WakeWait { Woken, TimedOut, Failed };
-
-WakeWait waitWake(void* wake, uint64_t timeout_ms) noexcept {
-  switch (WaitForSingleObject(wake, static_cast<DWORD>(timeout_ms))) {
-    case WAIT_OBJECT_0:
-      return WakeWait::Woken;
-    case WAIT_TIMEOUT:
-      return WakeWait::TimedOut;
-    default:
-      return WakeWait::Failed;
-  }
-}
-
-#else
-
-std::string errnoMessage(int error) {
-  return std::generic_category().message(error) + " (errno " + std::to_string(error) + ")";
-}
-
-std::string objectName(std::string_view name) { return "/" + std::string(name); }
-
-std::expected<Mapping, std::string> createMapping(std::string_view name, uint64_t bytes) {
-  const std::string object = objectName(name);
-  const int fd = ::shm_open(object.c_str(), O_CREAT | O_EXCL | O_RDWR, 0600);
-  if (fd < 0) {
-    const int error = errno;
-    if (error == EEXIST) {
-      return std::unexpected("cannot create ring " + inQuotes(name) + ": mapping of that name already exists");
-    }
-    return std::unexpected("cannot create ring " + inQuotes(name) + ": shm_open: " + errnoMessage(error));
-  }
-  if (::ftruncate(fd, static_cast<off_t>(bytes)) != 0) {
-    const int error = errno;
-    ::close(fd);
-    ::shm_unlink(object.c_str());
-    return std::unexpected("cannot size ring " + inQuotes(name) + " to " + std::to_string(bytes) +
-                           " bytes: " + errnoMessage(error));
-  }
-  void* view = ::mmap(nullptr, static_cast<size_t>(bytes), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-  const int error = errno;
-  ::close(fd);
-  if (view == MAP_FAILED) {
-    ::shm_unlink(object.c_str());
-    return std::unexpected("cannot map ring " + inQuotes(name) + ": " + errnoMessage(error));
-  }
-  return Mapping{static_cast<uint8_t*>(view), static_cast<size_t>(bytes), nullptr};
-}
-
-std::expected<Mapping, std::string> openMapping(std::string_view name) {
-  const std::string object = objectName(name);
-  const int fd = ::shm_open(object.c_str(), O_RDWR, 0);
-  if (fd < 0) {
-    const int error = errno;
-    if (error == ENOENT) {
-      return std::unexpected("there is no ring named " + inQuotes(name));
-    }
-    return std::unexpected("cannot open ring " + inQuotes(name) + ": shm_open: " + errnoMessage(error));
-  }
-  struct stat st {};
-  if (::fstat(fd, &st) != 0) {
-    const int error = errno;
-    ::close(fd);
-    return std::unexpected("cannot size ring " + inQuotes(name) + ": " + errnoMessage(error));
-  }
-  if (st.st_size < static_cast<off_t>(sizeof(layout::ControlBlock))) {
-    ::close(fd);
-    return std::unexpected("ring " + inQuotes(name) + ": mapping holds " + std::to_string(st.st_size) +
-                           " bytes, less than " + std::to_string(sizeof(layout::ControlBlock)) +
-                           "-byte control block");
-  }
-  const size_t bytes = static_cast<size_t>(st.st_size);
-  void* view = ::mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-  const int error = errno;
-  ::close(fd);
-  if (view == MAP_FAILED) {
-    return std::unexpected("cannot map ring " + inQuotes(name) + ": " + errnoMessage(error));
-  }
-  return Mapping{static_cast<uint8_t*>(view), bytes, nullptr};
-}
-
-void closeMapping(uint8_t* base, size_t bytes, [[maybe_unused]] void* handle, std::string_view name,
-                  bool owner) noexcept {
-  ::munmap(base, bytes);
-  if (owner) {
-    ::shm_unlink(objectName(name).c_str());
-  }
-}
-
-struct SemPath {
-  char text[kMaxNameLength + 2] = {};
-};
-
-// WHY: Built without allocating: closeWake() is noexcept and uses it.
-SemPath semPath(std::string_view wake_name) {
-  SemPath path;
-  path.text[0] = '/';
-  const size_t n = (std::min)(wake_name.size(), kMaxNameLength);
-  std::memcpy(path.text + 1, wake_name.data(), n);
-  return path;
-}
-
-std::expected<void*, std::string> createWake(std::string_view ring_name, std::string_view wake_name) {
-  const SemPath path = semPath(wake_name);
-  sem_t* sem = ::sem_open(path.text, O_CREAT | O_EXCL, 0600, 0u);
-  if (sem == SEM_FAILED) {
-    const int error = errno;
-    if (error == EEXIST) {
-      return std::unexpected("cannot create ring " + inQuotes(ring_name) + ": its wake-up semaphore " +
-                             inQuotes(wake_name) + " already exists");
-    }
-    return std::unexpected("cannot create wake-up semaphore " + inQuotes(wake_name) + " of ring " +
-                           inQuotes(ring_name) + ": sem_open: " + errnoMessage(error));
-  }
-  return static_cast<void*>(sem);
-}
-
-std::expected<void*, std::string> openWake(std::string_view ring_name, std::string_view wake_name) {
-  const SemPath path = semPath(wake_name);
-  sem_t* sem = ::sem_open(path.text, 0);
-  if (sem == SEM_FAILED) {
-    const int error = errno;
-    return std::unexpected("ring " + inQuotes(ring_name) + ": cannot open its wake-up semaphore " +
-                           inQuotes(wake_name) + ": sem_open: " + errnoMessage(error));
-  }
-  return static_cast<void*>(sem);
-}
-
-void closeWake(void* wake, std::string_view wake_name, bool owner) noexcept {
-  ::sem_close(static_cast<sem_t*>(wake));
-  if (owner) {
-    ::sem_unlink(semPath(wake_name).text);
-  }
-}
-
-void signalWake(void* wake) noexcept { ::sem_post(static_cast<sem_t*>(wake)); }
-
-enum class WakeWait { Woken, TimedOut, Failed };
-
-WakeWait waitWake(void* wake, uint64_t timeout_ms) noexcept {
-  sem_t* sem = static_cast<sem_t*>(wake);
-#if defined(__APPLE__)
-  // WHY: macOS has no sem_timedwait: poll sem_trywait every 50 us until the timeout.
-  const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
-  for (;;) {
-    if (::sem_trywait(sem) == 0) {
-      return WakeWait::Woken;
-    }
-    if (errno != EAGAIN && errno != EINTR) {
-      return WakeWait::Failed;
-    }
-    if (std::chrono::steady_clock::now() >= until) {
-      return WakeWait::TimedOut;
-    }
-    std::this_thread::sleep_for(kSemaphorePollInterval);
-  }
-#else
-  // WHY: sem_timedwait's deadline is on CLOCK_REALTIME: a wall-clock step lengthens or shortens one wait.
-  timespec until{};
-  if (::clock_gettime(CLOCK_REALTIME, &until) != 0) {
-    return WakeWait::Failed;
-  }
-  until.tv_sec += static_cast<time_t>(timeout_ms / 1000);
-  until.tv_nsec += static_cast<long>((timeout_ms % 1000) * 1'000'000);
-  if (until.tv_nsec >= 1'000'000'000) {
-    until.tv_sec += 1;
-    until.tv_nsec -= 1'000'000'000;
-  }
-  for (;;) {
-    if (::sem_timedwait(sem, &until) == 0) {
-      return WakeWait::Woken;
-    }
-    if (errno != EINTR) {
-      return errno == ETIMEDOUT ? WakeWait::TimedOut : WakeWait::Failed;
-    }
-  }
-#endif
-}
-
-#endif
-
 uint64_t mix64(uint64_t x) {
   x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ull;
   x = (x ^ (x >> 27)) * 0x94D049BB133111EBull;
@@ -454,17 +143,21 @@ uint64_t mix64(uint64_t x) {
 }
 
 std::string makeRingName() {
-  static std::atomic<uint64_t> counter{0};
-  uint64_t value = 0;
+  uint64_t random = 0;
   try {
     std::random_device device;
-    value = (uint64_t{device()} << 32) ^ uint64_t{device()};
+    random = (uint64_t{device()} << 32) ^ uint64_t{device()};
   } catch (...) {
   }
-  // WHY: Mix in the clock and a per-process counter: some standard libraries ship a deterministic random_device.
+  return makeRingNameFrom(random);
+}
+
+std::string makeRingNameFrom(uint64_t random) {
+  static std::atomic<uint64_t> counter{0};
   const auto ticks = static_cast<uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count());
-  value ^= mix64(ticks + 0x9E3779B97F4A7C15ull * (counter.fetch_add(1, std::memory_order_relaxed) + 1));
-  return "bts-" + hex64(value).substr(2);
+  const uint64_t differs_without_random =
+      mix64(ticks + 0x9E3779B97F4A7C15ull * (counter.fetch_add(1, std::memory_order_relaxed) + 1));
+  return std::format("bts-{}", hex64(random ^ differs_without_random).substr(2));
 }
 
 namespace {
@@ -479,9 +172,9 @@ std::string wakeDigits(std::string_view ring_name) {
 
 }
 
-std::string wakeObjectName(std::string_view ring_name) { return "btw-" + wakeDigits(ring_name); }
+std::string wakeObjectName(std::string_view ring_name) { return std::format("btw-{}", wakeDigits(ring_name)); }
 
-std::string producerWakeObjectName(std::string_view ring_name) { return "btp-" + wakeDigits(ring_name); }
+std::string producerWakeObjectName(std::string_view ring_name) { return std::format("btp-{}", wakeDigits(ring_name)); }
 
 std::expected<BulkRing, std::string> BulkRing::create(std::string_view name, uint32_t slot_count,
                                                       uint64_t slot_payload_bytes, uint64_t capture_id,
@@ -492,31 +185,26 @@ std::expected<BulkRing, std::string> BulkRing::create(std::string_view name, uin
   }
   const auto bytes = mappingBytesFor(slot_count, slot_payload_bytes);
   if (!bytes) {
-    return std::unexpected("cannot create ring " + inQuotes(name) + ": " + bytes.error());
+    return std::unexpected(std::format("cannot create ring {}: {}", inQuotes(name), bytes.error()));
   }
-  auto mapping = createMapping(name, *bytes);
+  auto mapping = SharedMapping::create(name, *bytes);
   if (!mapping) {
-    return std::unexpected(mapping.error());
+    return std::unexpected(std::move(mapping.error()));
   }
-  BulkRing ring(std::string(name), mapping->base, mapping->bytes, mapping->handle, true, std::move(timing));
-  ring.slot_count_ = slot_count;
-  ring.slot_payload_bytes_ = slot_payload_bytes;
+  auto wake = WakeObject::create(name, wakeObjectName(name));
+  if (!wake) {
+    return std::unexpected(std::move(wake.error()));
+  }
+  auto producer_wake = WakeObject::create(name, producerWakeObjectName(name));
+  if (!producer_wake) {
+    return std::unexpected(std::move(producer_wake.error()));
+  }
+  BulkRing ring(std::string(name), std::move(*mapping), std::move(*wake), std::move(*producer_wake), creator_role,
+                std::move(timing));
+  ring.checked_slot_count_ = slot_count;
+  ring.checked_slot_payload_bytes_ = slot_payload_bytes;
   ring.capture_id_ = capture_id;
   ring.flush_after_ms_ = flush_after_ms;
-  ring.creator_role_ = creator_role;
-  // WHY: Create the wake-up object before writing the magic: a plugin that finds a complete mapping must find it too.
-  ring.wake_name_ = wakeObjectName(name);
-  auto wake = createWake(name, ring.wake_name_);
-  if (!wake) {
-    return std::unexpected(wake.error());
-  }
-  ring.wake_ = *wake;
-  ring.producer_wake_name_ = producerWakeObjectName(name);
-  auto producer_wake = createWake(name, ring.producer_wake_name_);
-  if (!producer_wake) {
-    return std::unexpected(producer_wake.error());
-  }
-  ring.producer_wake_ = *producer_wake;
 
   layout::ControlBlock& c = ring.control();
   std::memset(&c, 0, sizeof(c));
@@ -528,7 +216,6 @@ std::expected<BulkRing, std::string> BulkRing::create(std::string_view name, uin
   storeRelease(c.producer.producer_state, static_cast<uint32_t>(ProducerState::Attached));
   storeRelease(c.consumer.consumer_state, static_cast<uint32_t>(ConsumerState::Reading));
   storeRelease(c.consumer.consumer_heartbeat_ms, ring.nowMs());
-  // WHY: Write the magic last: a mapping whose magic is right is completely written.
   storeRelease(c.info.magic, kMagic);
   return ring;
 }
@@ -537,137 +224,90 @@ std::expected<BulkRing, std::string> BulkRing::open(std::string_view name, Timin
   if (auto ok = checkName(name); !ok) {
     return std::unexpected(ok.error());
   }
-  auto mapping = openMapping(name);
+  auto mapping = SharedMapping::open(name);
   if (!mapping) {
-    return std::unexpected(mapping.error());
+    return std::unexpected(std::move(mapping.error()));
   }
-  BulkRing ring(std::string(name), mapping->base, mapping->bytes, mapping->handle, false, std::move(timing));
-  const std::string where = "ring " + inQuotes(name) + ": ";
-  if (ring.mapping_bytes_ < sizeof(layout::ControlBlock)) {
-    return std::unexpected(where + "mapping holds " + std::to_string(ring.mapping_bytes_) +
-                           " bytes, less than " + std::to_string(sizeof(layout::ControlBlock)) +
-                           "-byte control block");
+  const std::string where = std::format("ring {}: ", inQuotes(name));
+  if (mapping->bytes() < sizeof(layout::ControlBlock)) {
+    return std::unexpected(std::format("{}mapping holds {} bytes, less than {}-byte control block", where,
+                                       withThousands(mapping->bytes()), sizeof(layout::ControlBlock)));
   }
-  layout::ControlBlock& c = ring.control();
+  layout::ControlBlock& c = *reinterpret_cast<layout::ControlBlock*>(mapping->base());
   const uint64_t magic = loadAcquire(c.info.magic);
   if (magic != kMagic) {
-    return std::unexpected(where + "wrong magic " + hex64(magic) + " (bulk ring has " + hex64(kMagic) +
-                           "): not bitoscope bulk ring, or not completely created");
+    return std::unexpected(std::format("{}wrong magic {} (bulk ring has {}): not bitoscope bulk ring, or not "
+                                       "completely created", where, hex64(magic), hex64(kMagic)));
   }
   const uint32_t version = c.info.layout_version;
   if (version != kLayoutVersion) {
-    return std::unexpected(where + "layout version " + std::to_string(version) +
-                           ", but this build reads layout version " + std::to_string(kLayoutVersion));
+    return std::unexpected(std::format("{}layout version {}, but this build reads layout version {}", where, version,
+                                       kLayoutVersion));
   }
   const uint32_t slot_count = c.info.slot_count;
   const uint64_t slot_payload_bytes = c.info.slot_payload_bytes;
   const auto needed = mappingBytesFor(slot_count, slot_payload_bytes);
   if (!needed) {
-    return std::unexpected(where + "its header is not ring: " + needed.error());
+    return std::unexpected(std::format("{}its header is not ring: {}", where, needed.error()));
   }
-  if (*needed > ring.mapping_bytes_) {
-    return std::unexpected(where + "mapping holds " + std::to_string(ring.mapping_bytes_) +
-                           " bytes, but its header describes " + std::to_string(slot_count) + " slots of " +
-                           std::to_string(slot_payload_bytes) + " payload bytes, which need " +
-                           std::to_string(*needed) + " bytes");
+  if (*needed > mapping->bytes()) {
+    return std::unexpected(std::format("{}mapping holds {} bytes, but its header describes {} slots of {} payload "
+                                       "bytes, which need {} bytes", where, withThousands(mapping->bytes()),
+                                       withThousands(slot_count), withThousands(slot_payload_bytes), *needed));
   }
-  ring.slot_count_ = slot_count;
-  ring.slot_payload_bytes_ = slot_payload_bytes;
+  auto wake = WakeObject::open(name, wakeObjectName(name));
+  if (!wake) {
+    return std::unexpected(std::move(wake.error()));
+  }
+  auto producer_wake = WakeObject::open(name, producerWakeObjectName(name));
+  if (!producer_wake) {
+    return std::unexpected(std::move(producer_wake.error()));
+  }
+  BulkRing ring(std::string(name), std::move(*mapping), std::move(*wake), std::move(*producer_wake), std::nullopt,
+                std::move(timing));
+  ring.checked_slot_count_ = slot_count;
+  ring.checked_slot_payload_bytes_ = slot_payload_bytes;
   ring.capture_id_ = c.info.capture_id;
   ring.flush_after_ms_ = c.info.flush_after_ms;
-  ring.wake_name_ = wakeObjectName(name);
-  auto wake = openWake(name, ring.wake_name_);
-  if (!wake) {
-    return std::unexpected(wake.error());
-  }
-  ring.wake_ = *wake;
-  ring.producer_wake_name_ = producerWakeObjectName(name);
-  auto producer_wake = openWake(name, ring.producer_wake_name_);
-  if (!producer_wake) {
-    return std::unexpected(producer_wake.error());
-  }
-  ring.producer_wake_ = *producer_wake;
   return ring;
 }
 
-BulkRing::BulkRing(std::string name, uint8_t* base, size_t mapping_bytes, void* native_handle, bool owner,
-                   Timing timing)
+BulkRing::BulkRing(std::string name, SharedMapping mapping, WakeObject wake, WakeObject producer_wake,
+                   std::optional<CreatorRole> created_as, Timing timing)
     : name_(std::move(name)),
-      base_(base),
-      mapping_bytes_(mapping_bytes),
-      native_handle_(native_handle),
-      owner_(owner),
+      mapping_(std::move(mapping)),
+      wake_(std::move(wake)),
+      producer_wake_(std::move(producer_wake)),
+      created_as_(created_as),
       timing_(std::move(timing)) {}
-
-BulkRing::BulkRing(BulkRing&& other) noexcept
-    : name_(std::move(other.name_)),
-      base_(std::exchange(other.base_, nullptr)),
-      mapping_bytes_(std::exchange(other.mapping_bytes_, 0)),
-      native_handle_(std::exchange(other.native_handle_, nullptr)),
-      wake_(std::exchange(other.wake_, nullptr)),
-      wake_name_(std::move(other.wake_name_)),
-      producer_wake_(std::exchange(other.producer_wake_, nullptr)),
-      producer_wake_name_(std::move(other.producer_wake_name_)),
-      owner_(std::exchange(other.owner_, false)),
-      creator_role_(other.creator_role_),
-      timing_(std::move(other.timing_)),
-      slot_count_(other.slot_count_),
-      slot_payload_bytes_(other.slot_payload_bytes_),
-      capture_id_(other.capture_id_),
-      flush_after_ms_(other.flush_after_ms_),
-      filling_(std::exchange(other.filling_, Filling{})),
-      reading_(std::exchange(other.reading_, Reading{})),
-      consumer_waits_(std::exchange(other.consumer_waits_, WaitCounters{})),
-      producer_waits_(std::exchange(other.producer_waits_, WaitCounters{})) {}
 
 BulkRing& BulkRing::operator=(BulkRing&& other) noexcept {
   if (this != &other) {
-    releaseMapping();
-    name_ = std::move(other.name_);
-    base_ = std::exchange(other.base_, nullptr);
-    mapping_bytes_ = std::exchange(other.mapping_bytes_, 0);
-    native_handle_ = std::exchange(other.native_handle_, nullptr);
-    wake_ = std::exchange(other.wake_, nullptr);
-    wake_name_ = std::move(other.wake_name_);
-    producer_wake_ = std::exchange(other.producer_wake_, nullptr);
-    producer_wake_name_ = std::move(other.producer_wake_name_);
-    owner_ = std::exchange(other.owner_, false);
-    creator_role_ = other.creator_role_;
-    timing_ = std::move(other.timing_);
-    slot_count_ = other.slot_count_;
-    slot_payload_bytes_ = other.slot_payload_bytes_;
-    capture_id_ = other.capture_id_;
-    flush_after_ms_ = other.flush_after_ms_;
-    filling_ = std::exchange(other.filling_, Filling{});
-    reading_ = std::exchange(other.reading_, Reading{});
-    consumer_waits_ = std::exchange(other.consumer_waits_, WaitCounters{});
-    producer_waits_ = std::exchange(other.producer_waits_, WaitCounters{});
+    std::destroy_at(this);
+    std::construct_at(this, std::move(other));
   }
   return *this;
 }
 
-BulkRing::~BulkRing() { releaseMapping(); }
-
-void BulkRing::releaseMapping() noexcept {
-  if (base_ == nullptr) {
+BulkRing::~BulkRing() {
+  if (mapping_.base() == nullptr || !created_as_) {
     return;
   }
-  if (owner_ && creator_role_ == CreatorRole::Consumer) {
-    close();
-  } else if (owner_) {
-    abandonProduction();
+  switch (*created_as_) {
+    case CreatorRole::Consumer:
+      close();
+      break;
+    case CreatorRole::Producer:
+      abandonProduction();
+      break;
   }
-  closeMapping(base_, mapping_bytes_, native_handle_, name_, owner_);
-  if (wake_ != nullptr) {
-    closeWake(wake_, wake_name_, owner_);
-  }
-  if (producer_wake_ != nullptr) {
-    closeWake(producer_wake_, producer_wake_name_, owner_);
-  }
-  base_ = nullptr;
-  native_handle_ = nullptr;
-  wake_ = nullptr;
-  producer_wake_ = nullptr;
+  removeNames();
+}
+
+void BulkRing::removeNames() noexcept {
+  mapping_.removeName();
+  wake_.removeName();
+  producer_wake_.removeName();
 }
 
 void BulkRing::abandonProduction() noexcept {
@@ -689,25 +329,26 @@ uint64_t BulkRing::endOfLastCommit() const {
   }
   const uint64_t slot = produced - 1;
   const uint32_t count = (std::min)(slotHeader(slot).chunk_count, layout::kMaxChunksPerSlot);
-  const uint64_t area = layout::chunkAreaBytes(slot_payload_bytes_);
+  const uint64_t area = layout::chunkAreaBytes(checked_slot_payload_bytes_);
   uint64_t offset = 0;
   uint64_t end = 0;
   for (uint32_t i = 0; i < count && offset + sizeof(layout::ChunkRecord) <= area; ++i) {
     const auto& record = *reinterpret_cast<const layout::ChunkRecord*>(chunkArea(slot) + offset);
     end = record.first_sample_index + record.num_samples;
-    offset += layout::chunkBytes((std::min)(record.payload_bytes, slot_payload_bytes_));
+    offset += layout::chunkBytes((std::min)(record.payload_bytes, checked_slot_payload_bytes_));
   }
   return end;
 }
 
-layout::ControlBlock& BulkRing::control() const { return *reinterpret_cast<layout::ControlBlock*>(base_); }
+layout::ControlBlock& BulkRing::control() const { return *reinterpret_cast<layout::ControlBlock*>(mapping_.base()); }
 
 layout::SlotHeader& BulkRing::slotHeader(uint64_t index) const {
-  return *reinterpret_cast<layout::SlotHeader*>(base_ + layout::slotOffset(slot_payload_bytes_, index % slot_count_));
+  return *reinterpret_cast<layout::SlotHeader*>(mapping_.base() +
+                                                layout::slotOffset(checked_slot_payload_bytes_, index % checked_slot_count_));
 }
 
 uint8_t* BulkRing::chunkArea(uint64_t index) const {
-  return base_ + layout::chunkAreaOffset(slot_payload_bytes_, index % slot_count_);
+  return mapping_.base() + layout::chunkAreaOffset(checked_slot_payload_bytes_, index % checked_slot_count_);
 }
 
 uint64_t BulkRing::nowMs() const { return timing_.now_ms ? timing_.now_ms() : steadyNowMs(); }
@@ -728,7 +369,6 @@ uint64_t BulkRing::consumerHeartbeatMs() const { return loadAcquire(control().co
 
 FailedRecord BulkRing::failedRecord() const {
   layout::ProducerLine& p = control().producer;
-  // WHY: Write the failure record before release-storing Failed, never after: a reader trusts it once it sees Failed.
   if (loadAcquire(p.producer_state) != static_cast<uint32_t>(ProducerState::Failed)) {
     return {};
   }
@@ -742,21 +382,21 @@ AcquireError BulkRing::finishedError() const {
   const bool failed =
       loadRelaxed(control().producer.producer_state) == static_cast<uint32_t>(ProducerState::Failed);
   return AcquireError{AcquireErrorKind::ProducerFinished,
-                      failed ? "producer has already recorded failure on ring " + inQuotes(name_)
-                             : "producer has already ended stream on ring " + inQuotes(name_)};
+                      failed ? std::format("producer has already recorded failure on ring {}", inQuotes(name_))
+                             : std::format("producer has already ended stream on ring {}", inQuotes(name_))};
 }
 
 bool BulkRing::fits(uint64_t max_bytes) const {
   return filling_.chunks < layout::kMaxChunksPerSlot &&
-         filling_.payload_bytes + layout::padded(max_bytes) <= layout::padded(slot_payload_bytes_);
+         filling_.payload_bytes + layout::padded(max_bytes) <= layout::padded(checked_slot_payload_bytes_);
 }
 
 std::expected<std::span<uint8_t>, AcquireError> BulkRing::tryAcquire(uint64_t max_bytes) {
-  if (max_bytes > slot_payload_bytes_) {
+  if (max_bytes > checked_slot_payload_bytes_) {
     return std::unexpected(AcquireError{
-        AcquireErrorKind::TooLarge, "chunk of " + std::to_string(max_bytes) + " bytes does not fit ring " +
-                                        inQuotes(name_) + "'s slots of " + std::to_string(slot_payload_bytes_) +
-                                        " bytes; chunk never spans two slots"});
+        AcquireErrorKind::TooLarge, std::format("chunk of {} bytes does not fit ring {}'s slots of {} bytes; chunk "
+                                                "never spans two slots", withThousands(max_bytes), inQuotes(name_),
+                                                withThousands(checked_slot_payload_bytes_))});
   }
   layout::ControlBlock& c = control();
   if (loadRelaxed(c.producer.producer_state) != static_cast<uint32_t>(ProducerState::Attached)) {
@@ -764,7 +404,7 @@ std::expected<std::span<uint8_t>, AcquireError> BulkRing::tryAcquire(uint64_t ma
   }
   if (loadAcquire(c.consumer.consumer_state) == static_cast<uint32_t>(ConsumerState::Closed)) {
     return std::unexpected(
-        AcquireError{AcquireErrorKind::ConsumerClosed, "consumer has closed ring " + inQuotes(name_)});
+        AcquireError{AcquireErrorKind::ConsumerClosed, std::format("consumer has closed ring {}", inQuotes(name_))});
   }
   filling_.held = false;
   if (filling_.open && !fits(max_bytes)) {
@@ -776,20 +416,20 @@ std::expected<std::span<uint8_t>, AcquireError> BulkRing::tryAcquire(uint64_t ma
     if (consumed > produced) {
       return std::unexpected(AcquireError{
           AcquireErrorKind::ConsumerInvalid,
-          "consumer of ring " + inQuotes(name_) + " broke ring: its count " + std::to_string(consumed) +
-              " is ahead of producer's " + std::to_string(produced)});
+          std::format("consumer of ring {} broke ring: its count {} is ahead of producer's {}", inQuotes(name_),
+                      consumed, produced)});
     }
     if (consumed < filling_.seen_consumed) {
       return std::unexpected(AcquireError{
           AcquireErrorKind::ConsumerInvalid,
-          "consumer of ring " + inQuotes(name_) + " broke ring: its count moved back from " +
-              std::to_string(filling_.seen_consumed) + " to " + std::to_string(consumed)});
+          std::format("consumer of ring {} broke ring: its count moved back from {} to {}", inQuotes(name_),
+                      filling_.seen_consumed, consumed)});
     }
     filling_.seen_consumed = consumed;
-    if (produced - consumed >= slot_count_) {
+    if (produced - consumed >= checked_slot_count_) {
       return std::unexpected(AcquireError{
-          AcquireErrorKind::Full, "ring " + inQuotes(name_) + " is full: all " + std::to_string(slot_count_) +
-                                      " slots hold chunks consumer has not released"});
+          AcquireErrorKind::Full, std::format("ring {} is full: all {} slots hold chunks consumer has not released",
+                                              inQuotes(name_), withThousands(checked_slot_count_))});
     }
     filling_.open = true;
     filling_.chunks = 0;
@@ -812,13 +452,13 @@ std::expected<std::span<uint8_t>, AcquireError> BulkRing::acquire(uint64_t max_b
     const uint64_t beat = consumerHeartbeatMs();
     if (now > beat && now - beat > timing_.stale_after_ms) {
       return std::unexpected(AcquireError{
-          AcquireErrorKind::ConsumerStale, "consumer of ring " + inQuotes(name_) + " last showed heartbeat " +
-                                               std::to_string(now - beat) + " ms ago (limit is " +
-                                               std::to_string(timing_.stale_after_ms) + " ms)"});
+          AcquireErrorKind::ConsumerStale, std::format("consumer of ring {} last showed heartbeat {} ms ago (limit is "
+                                                       "{} ms)", inQuotes(name_), now - beat,
+                                                       withThousands(timing_.stale_after_ms))});
     }
     if (now >= deadline_ms) {
       return std::unexpected(AcquireError{AcquireErrorKind::Timeout,
-                                          "ring " + inQuotes(name_) + " stayed full until deadline"});
+                                          std::format("ring {} stayed full until deadline", inQuotes(name_))});
     }
     if (!backoff.spin()) {
       blockUntilRoom((std::min)(deadline_ms - now, kMaxWakeWaitMs));
@@ -828,22 +468,18 @@ std::expected<std::span<uint8_t>, AcquireError> BulkRing::acquire(uint64_t max_b
 
 void BulkRing::blockUntilRoom(uint64_t timeout_ms) {
   layout::ControlBlock& c = control();
-  if (producer_wake_ == nullptr) {
-    std::this_thread::sleep_for(kFailedWaitPause);
-    return;
-  }
   storeSeqCst(c.producer.producer_waiting, uint32_t{1});
   const auto full = [&] {
-    return loadRelaxed(c.producer.produced) - loadSeqCst(c.consumer.consumed) >= slot_count_ &&
+    return loadRelaxed(c.producer.produced) - loadSeqCst(c.consumer.consumed) >= checked_slot_count_ &&
            loadSeqCst(c.consumer.consumer_state) == static_cast<uint32_t>(ConsumerState::Reading);
   };
   if (full()) {
     ++producer_waits_.blocks;
-    const WakeWait woke = waitWake(producer_wake_, timeout_ms);
-    if (woke == WakeWait::TimedOut) {
+    const WakeObject::Wait woke = producer_wake_.wait(timeout_ms);
+    if (woke == WakeObject::Wait::TimedOut) {
       ++producer_waits_.timeouts;
       producer_waits_.lost += full() ? 0 : 1;
-    } else if (woke == WakeWait::Failed) {
+    } else if (woke == WakeObject::Wait::Failed) {
       std::this_thread::sleep_for(kFailedWaitPause);
     }
   }
@@ -852,12 +488,13 @@ void BulkRing::blockUntilRoom(uint64_t timeout_ms) {
 
 std::expected<void, std::string> BulkRing::commit(const ChunkHeader& header) {
   if (!filling_.held) {
-    return std::unexpected("commit on ring " + inQuotes(name_) + " without room from tryAcquire() or acquire()");
+    return std::unexpected(std::format("commit on ring {} without room from tryAcquire() or acquire()",
+                                       inQuotes(name_)));
   }
   if (header.payload_bytes > filling_.reserved_bytes) {
-    return std::unexpected("chunk of " + std::to_string(header.payload_bytes) + " bytes is committed on ring " +
-                           inQuotes(name_) + ", but only " + std::to_string(filling_.reserved_bytes) +
-                           " bytes were reserved for it");
+    return std::unexpected(std::format("chunk of {} bytes is committed on ring {}, but only {} bytes were reserved "
+                                       "for it", withThousands(header.payload_bytes), inQuotes(name_),
+                                       withThousands(filling_.reserved_bytes)));
   }
   layout::ControlBlock& c = control();
   const uint64_t produced = loadRelaxed(c.producer.produced);
@@ -959,73 +596,81 @@ std::expected<void, std::string> BulkRing::markFailed(uint64_t at_sample, uint64
 }
 
 void BulkRing::wakeConsumer() {
-  if (wake_ != nullptr && loadSeqCst(control().consumer.consumer_waiting) != 0) {
-    signalWake(wake_);
+  if (loadSeqCst(control().consumer.consumer_waiting) != 0) {
+    wake_.signal();
   }
+}
+
+namespace {
+
+struct ProducerSeen {
+  uint32_t state;
+  uint64_t produced;
+};
+
+ProducerSeen stateAndThenAllProducedUpToIt(layout::ControlBlock& c) {
+  const uint32_t state = loadAcquire(c.producer.producer_state);
+  return {state, loadAcquire(c.producer.produced)};
+}
+
 }
 
 Poll BulkRing::peek() {
   layout::ControlBlock& c = control();
-  // WHY: Load producer state BEFORE produced: Ended or Failed is stored after the last commit, so produced then
-  // counts every commit.
-  const uint32_t state = loadAcquire(c.producer.producer_state);
-  const uint64_t produced = loadAcquire(c.producer.produced);
+  const auto [state, produced] = stateAndThenAllProducedUpToIt(c);
   const uint64_t consumed = loadRelaxed(c.consumer.consumed);
 
   Poll poll;
   const auto invalid = [&poll, this](std::string what) {
     poll.status = PollStatus::Invalid;
-    poll.error = "ring " + inQuotes(name_) + ": " + std::move(what);
+    poll.error = std::format("ring {}: {}", inQuotes(name_), std::move(what));
     return poll;
   };
   if (produced < consumed) {
-    return invalid("producer's count " + std::to_string(produced) + " is behind consumer's " +
-                   std::to_string(consumed));
+    return invalid(std::format("producer's count {} is behind consumer's {}", produced, consumed));
   }
-  if (produced - consumed > slot_count_) {
-    return invalid("producer's count " + std::to_string(produced) + " is more than ring's " +
-                   std::to_string(slot_count_) + " slots ahead of consumer's " + std::to_string(consumed));
+  if (produced - consumed > checked_slot_count_) {
+    return invalid(std::format("producer's count {} is more than ring's {} slots ahead of consumer's {}", produced,
+                               withThousands(checked_slot_count_), consumed));
   }
   const uint64_t reading = consumed + reading_.ahead;
   if (produced != reading) {
-    // WHY: Copy the slot header out once and validate the copy: a producer rewriting the slot must not move a payload
-    // span outside it.
-    const layout::SlotHeader& slot = slotHeader(reading);
-    const uint32_t chunk_count = slot.chunk_count;
-    const uint64_t used_bytes = slot.used_bytes;
-    const std::string which = "slot " + std::to_string(reading);
+    const layout::SlotHeader copy = slotHeader(reading);
+    const uint32_t chunk_count = copy.chunk_count;
+    const uint64_t used_bytes = copy.used_bytes;
+    const std::string which = std::format("slot {}", reading);
     if (chunk_count == 0 || chunk_count > layout::kMaxChunksPerSlot) {
-      return invalid(which + " was committed with " + std::to_string(chunk_count) + " chunks; slot holds 1 to " +
-                     std::to_string(layout::kMaxChunksPerSlot));
+      return invalid(std::format("{} was committed with {} chunks; slot holds 1 to {}", which, chunk_count,
+                                 layout::kMaxChunksPerSlot));
     }
-    if (used_bytes > layout::chunkAreaBytes(slot_payload_bytes_)) {
-      return invalid(which + " says its chunks take " + std::to_string(used_bytes) + " bytes, but slot holds " +
-                     std::to_string(layout::chunkAreaBytes(slot_payload_bytes_)));
+    if (used_bytes > layout::chunkAreaBytes(checked_slot_payload_bytes_)) {
+      return invalid(std::format("{} says its chunks take {} bytes, but slot holds {}", which,
+                                 withThousands(used_bytes),
+                                 withThousands(layout::chunkAreaBytes(checked_slot_payload_bytes_))));
     }
     if (reading_.chunks >= chunk_count) {
-      return invalid(which + " says it holds " + std::to_string(chunk_count) + " chunks, but " +
-                     std::to_string(reading_.chunks) + " of them have been read");
+      return invalid(std::format("{} says it holds {} chunks, but {} of them have been read", which, chunk_count,
+                                 reading_.chunks));
     }
     const uint64_t at = reading_.offset;
     if (at + sizeof(layout::ChunkRecord) > used_bytes) {
-      return invalid("chunk " + std::to_string(reading_.chunks) + " of " + which + " starts past " +
-                     std::to_string(used_bytes) + " bytes its chunks take");
+      return invalid(std::format("chunk {} of {} starts past {} bytes its chunks take", reading_.chunks, which,
+                                 withThousands(used_bytes)));
     }
     const layout::ChunkRecord& record = *reinterpret_cast<const layout::ChunkRecord*>(chunkArea(reading) + at);
     const ChunkHeader header{record.first_sample_index, record.num_samples, record.num_channels,
                              record.encoding,           record.sample_rate_milli_hz, record.capture_id,
                              record.payload_bytes};
-    if (header.payload_bytes > slot_payload_bytes_) {
-      return invalid("chunk " + std::to_string(reading_.chunks) + " of " + which + " claims payload of " +
-                     std::to_string(header.payload_bytes) + " bytes, but chunk carries at most " +
-                     std::to_string(slot_payload_bytes_));
+    if (header.payload_bytes > checked_slot_payload_bytes_) {
+      return invalid(std::format("chunk {} of {} claims payload of {} bytes, but chunk carries at most {}",
+                                 reading_.chunks, which, withThousands(header.payload_bytes),
+                                 withThousands(checked_slot_payload_bytes_)));
     }
     const uint64_t end = at + layout::chunkBytes(header.payload_bytes);
     const bool last = reading_.chunks + 1 == chunk_count;
     if (end > used_bytes || (last && end != used_bytes)) {
-      return invalid(which + "'s chunk " + std::to_string(reading_.chunks) + " of " + std::to_string(chunk_count) +
-                     " ends at byte " + std::to_string(end) + ", but slot says its chunks take " +
-                     std::to_string(used_bytes));
+      return invalid(std::format("{}'s chunk {} of {} ends at byte {}, but slot says its chunks take {}", which,
+                                 reading_.chunks, chunk_count, end, withThousands(used_bytes)));
     }
     poll.status = PollStatus::Chunk;
     poll.chunk.header = header;
@@ -1047,7 +692,7 @@ Poll BulkRing::peek() {
       poll.status = PollStatus::Failed;
       return poll;
   }
-  return invalid("producer state " + std::to_string(state) + " is not one this build knows");
+  return invalid(std::format("producer state {} is not one this build knows", state));
 }
 
 Poll BulkRing::wait(uint64_t deadline_ms) {
@@ -1070,10 +715,6 @@ Poll BulkRing::wait(uint64_t deadline_ms) {
 
 void BulkRing::blockUntilWoken(uint64_t timeout_ms) {
   layout::ControlBlock& c = control();
-  if (wake_ == nullptr) {
-    std::this_thread::sleep_for(kFailedWaitPause);
-    return;
-  }
   storeSeqCst(c.consumer.consumer_waiting, uint32_t{1});
   const auto idle = [&] {
     return loadSeqCst(c.producer.produced) == loadRelaxed(c.consumer.consumed) + reading_.ahead &&
@@ -1081,11 +722,11 @@ void BulkRing::blockUntilWoken(uint64_t timeout_ms) {
   };
   if (idle()) {
     ++consumer_waits_.blocks;
-    const WakeWait woke = waitWake(wake_, timeout_ms);
-    if (woke == WakeWait::TimedOut) {
+    const WakeObject::Wait woke = wake_.wait(timeout_ms);
+    if (woke == WakeObject::Wait::TimedOut) {
       ++consumer_waits_.timeouts;
       consumer_waits_.lost += idle() ? 0 : 1;
-    } else if (woke == WakeWait::Failed) {
+    } else if (woke == WakeObject::Wait::Failed) {
       std::this_thread::sleep_for(kFailedWaitPause);
     }
   }
@@ -1094,7 +735,7 @@ void BulkRing::blockUntilWoken(uint64_t timeout_ms) {
 
 std::expected<void, std::string> BulkRing::release() {
   if (!reading_.peeked) {
-    return std::unexpected("release on ring " + inQuotes(name_) + " without chunk from peek()");
+    return std::unexpected(std::format("release on ring {} without chunk from peek()", inQuotes(name_)));
   }
   reading_.peeked = false;
   reading_.chunks += 1;
@@ -1117,14 +758,14 @@ std::expected<void, std::string> BulkRing::release() {
 }
 
 void BulkRing::wakeProducer() {
-  if (producer_wake_ != nullptr && loadSeqCst(control().producer.producer_waiting) != 0) {
-    signalWake(producer_wake_);
+  if (loadSeqCst(control().producer.producer_waiting) != 0) {
+    producer_wake_.signal();
   }
 }
 
 std::expected<void, std::string> BulkRing::advance() {
   if (!reading_.peeked) {
-    return std::unexpected("advance on ring " + inQuotes(name_) + " without chunk from peek()");
+    return std::unexpected(std::format("advance on ring {} without chunk from peek()", inQuotes(name_)));
   }
   reading_.peeked = false;
   reading_.chunks += 1;
@@ -1144,10 +785,9 @@ std::expected<void, std::string> BulkRing::releaseSlotsBefore(uint64_t slot) {
     return {};
   }
   if (slot - consumed > reading_.ahead) {
-    return std::unexpected("ring " + inQuotes(name_) + ": cannot hand back slots before slot " +
-                           std::to_string(slot) + ": slot " + std::to_string(slot) +
-                           " and ones before it have not been read past (consumer reads slot " +
-                           std::to_string(consumed + reading_.ahead) + ")");
+    return std::unexpected(std::format("ring {}: cannot hand back slots before slot {}: slot {} and ones before it "
+                                       "have not been read past (consumer reads slot {})", inQuotes(name_), slot, slot,
+                                       consumed + reading_.ahead));
   }
   reading_.ahead -= slot - consumed;
   storeSeqCst(c.consumer.consumed, slot);

@@ -31,7 +31,6 @@ struct WindowsUsbDevice {
   uint16_t vendorId = 0;
   uint16_t productId = 0;
   std::vector<uint8_t> ports;
-  std::string rootHub;
   std::string service;
   std::string wchDevicePath;
 };

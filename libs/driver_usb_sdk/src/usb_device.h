@@ -20,7 +20,7 @@
 
 namespace bitoscope::plugin_c_sdk {
 
-enum class UsbCallKind { ok, access, busy, noDevice, notFound, timeout, notSupported, other };
+enum class UsbCallKind { ok, access, busy, noDevice, notFound, timeout, halted, notSupported, other };
 
 struct UsbCall {
   UsbCallKind kind = UsbCallKind::ok;
@@ -29,6 +29,8 @@ struct UsbCall {
 };
 
 enum class UsbLinkSpeed { unknown, low, full, high, super, superPlus };
+
+enum class UsbStringKind { manufacturer, product, serialNumber };
 
 struct UsbSetup {
   uint8_t requestType = 0;
@@ -46,6 +48,8 @@ class UsbDeviceSystem {
   virtual void release(uint8_t interfaceNumber) = 0;
   virtual void close() = 0;
   virtual UsbLinkSpeed speed() = 0;
+  virtual std::expected<UsbStrings, UsbCall> strings(size_t listed);
+  virtual std::expected<std::string, UsbCall> string(UsbStringKind kind);
   virtual UsbCall bulk(uint8_t endpoint, std::span<uint8_t> data, uint32_t timeoutMs) = 0;
   virtual UsbCall control(const UsbSetup& setup, std::span<uint8_t> data, uint32_t timeoutMs) = 0;
   virtual UsbCall clearHalt(uint8_t endpoint) = 0;
@@ -116,5 +120,8 @@ class OpenedUsbDevice {
 std::expected<std::unique_ptr<OpenedUsbDevice>, UsbOpenFailure> openUsbDevice(const UsbPlace& place,
                                                                               const UsbDeviceSystemFactory& factory,
                                                                               const UsbPlatformRules& rules);
+
+std::expected<UsbStrings, UsbOpenFailure> usbStringsAt(const UsbPlace& place, const UsbDeviceSystemFactory& factory,
+                                                       const UsbPlatformRules& rules);
 
 }

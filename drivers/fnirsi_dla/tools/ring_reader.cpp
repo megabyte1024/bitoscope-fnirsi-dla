@@ -4,6 +4,7 @@
 
 #include "ring_reader.h"
 
+#include <format>
 #include <random>
 #include <utility>
 
@@ -29,7 +30,7 @@ std::expected<std::unique_ptr<RingReader>, std::string> RingReader::start(uint32
                                                                          uint64_t slot_payload_bytes,
                                                                          ChunkFn on_chunk) {
   auto ring = br::BulkRing::create(br::makeRingName(), slot_count, slot_payload_bytes, randomCaptureId());
-  if (!ring) return std::unexpected("cannot create bulk ring: " + ring.error());
+  if (!ring) return std::unexpected(std::format("cannot create bulk ring: {}", ring.error()));
   std::unique_ptr<RingReader> reader(new RingReader(std::move(*ring), std::move(on_chunk)));
   reader->thread_ = std::thread([r = reader.get()] { r->run(); });
   return reader;
@@ -90,7 +91,7 @@ void RingReader::run() {
         return;
       }
       case br::PollStatus::Invalid:
-        finish("bulk ring broke its protocol: " + poll.error, End::Invalid);
+        finish(std::format("bulk ring broke its protocol: {}", poll.error), End::Invalid);
         return;
     }
   }

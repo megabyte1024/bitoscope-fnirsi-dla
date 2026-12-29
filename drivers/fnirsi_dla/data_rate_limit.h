@@ -6,17 +6,21 @@
 
 #include <cstdint>
 #include <optional>
+#include <string>
+
+#include "dla_model.h"
 
 namespace fnirsi {
 
-// WHY: Above 2 Gbit/s the device silently drops blocks (measured), so START is refused there; exactly 2 Gbit/s
-// stays allowed.
 inline constexpr uint64_t kMaxDataRateBitsPerSecond = 2'000'000'000;
+inline constexpr uint64_t kMaxUsb2DataRateBitsPerSecond = 320'000'000;
 
-inline constexpr const char* kRateCeilingReason =
-    "DLA records at most 2 Gbit/s (rate x channels it records: 1, 2, 4, 8 or 16); above that it loses samples with "
-    "nothing in its stream to show it";
+constexpr uint64_t maxDataRateBitsPerSecond(DlaUsbLink link) {
+  return link == DlaUsbLink::usb2 ? kMaxUsb2DataRateBitsPerSecond : kMaxDataRateBitsPerSecond;
+}
 
-std::optional<uint64_t> rateCeilingHz(uint32_t selected_channels);
+std::string rateCeilingReason(uint32_t inputs, DlaUsbLink link);
+
+std::optional<uint64_t> rateCeilingHz(uint32_t selected_channels, uint32_t inputs, DlaUsbLink link);
 
 }

@@ -9,11 +9,14 @@
 #include <utility>
 #include <variant>
 
-#include "number_text.h"
+#include "numbers_as_text.h"
+
 
 namespace fnirsi {
 
 namespace {
+
+using bitoscope::display_text::withThousands;
 
 namespace fw = bitoscope::ipc::firmware;
 namespace plugin = bitoscope::plugin;
@@ -33,7 +36,7 @@ std::string modelText(FirmwareModel model) {
 plugin::CommandAnswer refused(std::string message) { return plugin::CommandAnswer{false, std::move(message), {}}; }
 
 plugin::CommandAnswer answered(std::string message, const std::expected<bitoscope::ipc::Bytes, std::string>& payload) {
-  if (!payload) return refused("reply could not be encoded: " + payload.error());
+  if (!payload) return refused(std::format("reply could not be encoded: {}", payload.error()));
   return plugin::CommandAnswer{true, std::move(message), *payload};
 }
 
@@ -115,9 +118,32 @@ std::optional<std::string> UpdateGate::closedReason() const {
 GatedDevice::GatedDevice(std::shared_ptr<SampleStreamDevice> device, std::shared_ptr<UpdateGate> gate)
     : device_(std::move(device)), gate_(std::move(gate)) {}
 
-std::expected<void, std::string> GatedDevice::sendFramed(FramedCommand cmd, std::span<const uint8_t> payload) {
+std::expected<void, std::string> GatedDevice::sendFramed(FramedCommand cmd, std::span<const uint8_t> payload,
+                                                         const Deadline& deadline) {
   if (auto reason = gate_->closedReason()) return std::unexpected(std::move(*reason));
-  return device_->sendFramed(cmd, payload);
+  return device_->sendFramed(cmd, payload, deadline);
+}
+
+std::expected<void, std::string> GatedDevice::writeFpgaRegister(uint16_t reg, uint16_t value,
+                                                                const Deadline& deadline) {
+  if (auto reason = gate_->closedReason()) return std::unexpected(std::move(*reason));
+  return device_->writeFpgaRegister(reg, value, deadline);
+}
+
+std::expected<std::optional<int32_t>, std::string> GatedDevice::appliedThresholdWhenReady(
+    const Deadline& deadline) {
+  if (auto reason = gate_->closedReason()) return std::unexpected(std::move(*reason));
+  return device_->appliedThresholdWhenReady(deadline);
+}
+
+std::expected<bool, std::string> GatedDevice::cameBackToUsb(const Deadline& deadline) {
+  if (gate_->closedReason()) return false;
+  return device_->cameBackToUsb(deadline);
+}
+
+std::expected<void, std::string> GatedDevice::stopStream() {
+  if (auto reason = gate_->closedReason()) return std::unexpected(std::move(*reason));
+  return device_->stopStream();
 }
 
 void GatedDevice::streamSamples(bitoscope::plugin::Sink& sink, const bitoscope::plugin::UsbStream& stream) {
@@ -133,8 +159,9 @@ bitoscope::plugin::FacetInfo firmwareUpdateFacetInfo(bool in_bootloader, std::st
   info.running = in_bootloader ? fw::Running::bootloader : fw::Running::program;
   info.model = std::string(device_name);
   info.modelChoices = {std::string(kModel16), std::string(kModel32)};
-  info.fileDescription = "FNIRSI DLA firmware file (.bin)";
-  info.imageNames = {"MCU", "FPGA"};
+  info.fileDescription =
+      "FNIRSI firmware file (.bin), project firmware file with MCU and FPGA image, or with project bootloader MCU or "
+      "FPGA image alone";
   info.estimatedSeconds = kEstimatedSeconds;
   const auto encoded = fw::encodeInfo(info);
   return plugin::FacetInfo{std::string(fw::kFacetName), 1, 0, {}, encoded ? *encoded : std::vector<uint8_t>{}};
@@ -239,8 +266,8 @@ DlaFirmwareUpdate::Verdict DlaFirmwareUpdate::judge(std::string_view named_model
     return verdict;
   }
   verdict.reply.verdict = fw::Verdict::fits;
-  verdict.reply.message = std::format("This {} suits your {}-channel analyzer. You can start update.",
-                                      layoutText(parts->layout), *analyzer == FirmwareModel::k16Channels ? 16 : 32);
+  verdict.reply.message = std::format("This {} suits your {}-channel analyzer.", layoutText(parts->layout),
+                                      *analyzer == FirmwareModel::k16Channels ? 16 : 32);
   verdict.parts = std::move(*parts);
   return verdict;
 }
@@ -331,7 +358,7 @@ void DlaFirmwareUpdate::launch(FlashImages images, bool program_only) {
   FlashEvents events;
   events.on_progress = [this](const FlashProgress& progress) { onProgress(progress); };
   events.on_log = [](std::string_view line) {
-    bitoscope_log(BITOSCOPE_LOG_INFO, "%.*s", static_cast<int>(line.size()), line.data());
+    plugin::log(plugin::LogLevel::info, "{}", line);
   };
   flasher_ = std::make_unique<FirmwareFlasher>(*transport_, std::move(images), std::move(events), setup_.tuning.timing,
                                                FlashLimits{}, setup_.tuning.sleep);
@@ -373,7 +400,8 @@ void DlaFirmwareUpdate::onProgress(const FlashProgress& progress) {
 
 void DlaFirmwareUpdate::onFinished(const FlashResult& result) {
   const fw::FirmwareUpdateEvent event = fw::Finished{outcomeOf(result.outcome), result.message, result.can_capture,
-                                                     static_cast<uint32_t>(result.attempts)};
+                                                     static_cast<uint32_t>(result.attempts), transport_->deviceId(),
+                                                     result.replug_before_capture};
   gate_->close(std::string(kRanReason));
   {
     std::lock_guard lock(mutex_);

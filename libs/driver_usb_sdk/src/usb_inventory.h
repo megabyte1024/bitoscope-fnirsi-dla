@@ -63,6 +63,14 @@ class UsbBus {
 
 using UsbStringReader = std::function<std::expected<UsbStrings, std::string>(const UsbDeviceRecord& record)>;
 
+using UsbDeviceDescriptorAsk = std::function<std::expected<std::vector<uint8_t>, std::string>()>;
+
+std::expected<UsbStrings, std::string> stringsWhileAnsweringRight(
+    const UsbDeviceRecord& record, const UsbDeviceDescriptorAsk& askDeviceDescriptor,
+    const std::function<std::expected<UsbStrings, std::string>()>& readStrings);
+
+std::string usbPortPath(uint8_t bus, std::span<const uint8_t> ports);
+
 std::string usbDeviceId(uint8_t bus, std::span<const uint8_t> ports);
 
 uint16_t usbAppearanceKey(uint8_t bus, uint8_t address);

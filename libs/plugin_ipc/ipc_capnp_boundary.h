@@ -23,8 +23,6 @@ class MessageReader;
 
 namespace bitoscope::ipc::detail {
 
-// WHY: Nesting limit 64 leaves room for about fifteen group levels (3 pointers each)
-// while still bounding decoder recursion.
 inline constexpr int kNestingLimit = 64;
 
 inline constexpr uint64_t kTraversalWordsPerWord = 8;

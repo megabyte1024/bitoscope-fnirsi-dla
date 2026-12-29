@@ -19,7 +19,6 @@ class ConsoleCodePage {
 
 ConsoleCodePage& systemConsoleCodePage();
 
-// WHY: One Utf8ConsoleOutput at a time: its state is process-wide, so a signal handler can reach it.
 class Utf8ConsoleOutput {
  public:
   explicit Utf8ConsoleOutput(ConsoleCodePage& console);

@@ -11,6 +11,7 @@
 #include <optional>
 #include <utility>
 
+#include "wch/request_end.h"
 #include "wch/wch_request.h"
 #include "wch/wch_route.h"
 #include "wch/wch_stream_transport.h"
@@ -28,12 +29,12 @@ constexpr int kLowSpeed = 0;
 constexpr int kFullSpeed = 1;
 constexpr int kHighSpeed = 2;
 constexpr int kSuperSpeed = 3;
-constexpr const char* kStrandedText = "WCH driver kept cancelled request: unplug and replug device";
+constexpr const char* kStrandedText = "WCH driver did not give request back";
 
 std::string errorNameOf(uint32_t error) {
   switch (wchTransferStatusOf(error)) {
     case TransferStatus::stall:
-      return std::format("{} (Windows error {})", kWchHaltedEndpointText, error);
+      return std::format("device halted endpoint (Windows error {})", error);
     case TransferStatus::timedOut:
       return std::format("timed out (Windows error {})", error);
     case TransferStatus::cancelled:
@@ -108,6 +109,11 @@ class WchDeviceSystem final : public UsbDeviceSystem, public WchRoute, private W
   UsbLinkSpeed speed() override { return speed_; }
 
   bool openedOnWch() const override { return true; }
+
+  bool keepsRequest() override {
+    const std::lock_guard lock(commandMutex_);
+    return stranded_;
+  }
 
   std::expected<std::vector<uint8_t>, std::string> descriptor(uint8_t type, uint8_t index,
                                                               uint16_t language) const override {
@@ -227,10 +233,10 @@ class WchDeviceSystem final : public UsbDeviceSystem, public WchRoute, private W
     if (reply_.size() < request_.size()) reply_.resize(request_.size(), 0);
     const uint32_t submitted = port_->submit(request_, reply_);
     if (submitted != 0 && submitted != kErrorPending) return {callOf(submitted)};
-    WchCompletion completion = port_->wait(limitMs);
+    WchCompletion completion = port_->wait(requestWaitMs(limitMs));
     if (!completion.done) {
       port_->cancel();
-      completion = port_->wait(kWchCancelLimitMs);
+      completion = port_->wait(cancelWaitMs(kWchCancelLimitMs));
       if (!completion.done) return strand();
       if (completion.error == kErrorCancelled) return {UsbCall{UsbCallKind::timeout, "timed out"}};
     }

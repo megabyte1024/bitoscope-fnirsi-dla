@@ -6,36 +6,22 @@
 
 #include <algorithm>
 #include <format>
-#include <initializer_list>
 #include <thread>
 #include <utility>
 
-#include "number_text.h"
+#include "boot_packets.h"
+#include "numbers_as_text.h"
 #include "own_boot_update.h"
 
 namespace fnirsi {
 
 namespace {
 
-constexpr size_t kPacketSize = 512;
-constexpr size_t kBootSelectSize = 10;
-constexpr size_t kChunkSize = 256;
-constexpr size_t kImageStartHeader = 6;
-constexpr size_t kChunkHeader = 4;
-constexpr size_t kReplyHeader = 3;
-constexpr size_t kShownReplyBytes = 16;
-constexpr uint8_t kPrefix = 0x0A;
-constexpr uint8_t kAccepted = 0x01;
+using bitoscope::display_text::withThousands;
+namespace packets = boot_packets;
+using packets::milliseconds;
 
-constexpr uint8_t kFlush = 0x0B;
-constexpr uint8_t kVersion = 0x81;
-constexpr uint8_t kRelease = 0x87;
-constexpr uint8_t kBootSelect = 0x89;
-constexpr uint8_t kReset = 0x90;
-constexpr uint8_t kMcuStart = 0x82;
-constexpr uint8_t kMcuChunk = 0x83;
-constexpr uint8_t kFpgaStart = 0x85;
-constexpr uint8_t kFpgaChunk = 0x86;
+constexpr size_t kReplyHeader = 3;
 
 void sleepFor(std::chrono::milliseconds duration) { std::this_thread::sleep_for(duration); }
 
@@ -43,50 +29,11 @@ std::chrono::milliseconds steadyNow() {
   return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch());
 }
 
-std::vector<uint8_t> padded(std::initializer_list<uint8_t> head) {
-  std::vector<uint8_t> packet(kPacketSize, 0x00);
-  std::ranges::copy(head, packet.begin());
-  return packet;
-}
-
-std::vector<uint8_t> bootSelectPacket(bool bootloader) {
-  std::vector<uint8_t> packet(kBootSelectSize, 0x00);
-  packet[0] = kPrefix;
-  packet[1] = kBootSelect;
-  packet[2] = bootloader ? 0x01 : 0x00;
-  return packet;
-}
-
-std::vector<uint8_t> imageStartPacket(uint8_t command, uint32_t size, std::string_view name) {
-  std::vector<uint8_t> packet = padded({kPrefix, command});
-  for (size_t i = 0; i < 4; ++i) packet[2 + i] = static_cast<uint8_t>(size >> (8 * i));
-  std::ranges::copy(name, packet.begin() + kImageStartHeader);
-  return packet;
-}
-
-std::vector<uint8_t> chunkPacket(uint8_t command, std::span<const uint8_t> chunk) {
-  std::vector<uint8_t> packet = padded({kPrefix, command});
-  packet[2] = static_cast<uint8_t>(chunk.size() & 0xFF);
-  packet[3] = static_cast<uint8_t>(chunk.size() >> 8);
-  std::ranges::copy(chunk, packet.begin() + kChunkHeader);
-  return packet;
-}
-
-std::string hexOf(std::span<const uint8_t> bytes) {
-  std::string hex;
-  for (const uint8_t b : bytes.first((std::min)(bytes.size(), kShownReplyBytes))) {
-    hex += std::format("{}{:02x}", hex.empty() ? "" : " ", b);
-  }
-  return hex.empty() ? std::string("nothing") : hex;
-}
-
 std::string durationText(std::chrono::milliseconds duration) {
   const auto count = static_cast<uint64_t>(duration.count());
   if (count % 1000 == 0) return std::format("{} s", withThousands(count / 1000));
   return std::format("{} ms", withThousands(count));
 }
-
-uint32_t milliseconds(std::chrono::milliseconds duration) { return static_cast<uint32_t>(duration.count()); }
 
 }
 
@@ -105,7 +52,7 @@ FlashResult FirmwareFlasher::run() {
                                                 : images_.mcu.empty() || images_.fpga.empty();
   if (imageMissing) return finish(FlashOutcome::kFailed, "firmware image is empty: nothing was sent to analyzer");
   const size_t longestName = (std::max)(images_.mcu_wire_name.size(), images_.fpga_wire_name.size());
-  if (kImageStartHeader + longestName >= kPacketSize) {
+  if (longestName > packets::kLongestImageName) {
     return finish(FlashOutcome::kFailed, "firmware image name is too long: nothing was sent to analyzer");
   }
   progress_.bytes_total = images_.mcu.size() + images_.fpga.size();
@@ -117,8 +64,12 @@ FlashResult FirmwareFlasher::run() {
     return *own_result_;
   }
   if (flashed) {
-    return finish(FlashOutcome::kDone,
-                  std::format("firmware updated in attempt {} of {}", progress_.attempt, limits_.attempts));
+    FlashResult done = finish(FlashOutcome::kDone,
+                              std::format("firmware updated in attempt {} of {}. Unplug analyzer and plug it in again to "
+                                          "load its FPGA image.",
+                                          progress_.attempt, limits_.attempts));
+    done.replug_before_capture = true;
+    return done;
   }
   const Interrupt& stop = flashed.error();
   switch (stop.stop) {
@@ -206,7 +157,7 @@ FirmwareFlasher::Step<void> FirmwareFlasher::attemptOnce(std::optional<McuVersio
     }
   }
   if (auto cancelled = checkCancel(); !cancelled) return cancelled;
-  if (auto released = send(padded({kPrefix, kRelease, 0x01}), "release command", false); !released) return released;
+  if (auto released = send(packets::release(), "release command", false); !released) return released;
   if (auto drained = drain(); !drained) return drained;
   if (auto reset = resetInto(true); !reset) return reset;
   auto version = queryVersion();
@@ -237,8 +188,8 @@ FirmwareFlasher::Step<void> FirmwareFlasher::sendImage(Image image) {
   const std::span<const uint8_t> bytes = fpga ? images_.fpga : images_.mcu;
   const std::string_view name = fpga ? images_.fpga_wire_name : images_.mcu_wire_name;
   const std::string_view label = fpga ? "FPGA" : "MCU";
-  const uint8_t startCommand = fpga ? kFpgaStart : kMcuStart;
-  const uint8_t chunkCommand = fpga ? kFpgaChunk : kMcuChunk;
+  const packets::Command startCommand = fpga ? packets::kFpgaStart : packets::kMcuStart;
+  const packets::Command chunkCommand = fpga ? packets::kFpgaChunk : packets::kMcuChunk;
   progress_.phase = fpga ? FlashPhase::kFpga : FlashPhase::kMcu;
   report();
 
@@ -250,7 +201,7 @@ FirmwareFlasher::Step<void> FirmwareFlasher::sendImage(Image image) {
     return cancelled;
   }
   const auto startTimeout = fpga ? timing_.fpga_start_reply_timeout : timing_.reply_timeout;
-  auto started = exchange(imageStartPacket(startCommand, static_cast<uint32_t>(bytes.size()), name),
+  auto started = exchange(packets::imageStart(startCommand, static_cast<uint32_t>(bytes.size()), name),
                           std::format("{} image start", label), startCommand, startTimeout);
   if (fpga) {
     std::lock_guard lock(mutex_);
@@ -259,12 +210,12 @@ FirmwareFlasher::Step<void> FirmwareFlasher::sendImage(Image image) {
   }
   if (!started) return std::unexpected(started.error());
 
-  const size_t chunks = (bytes.size() + kChunkSize - 1) / kChunkSize;
+  const size_t chunks = (bytes.size() + packets::kChunkSize - 1) / packets::kChunkSize;
   for (size_t index = 0; index < chunks; ++index) {
     if (auto cancelled = checkCancel(); !cancelled) return cancelled;
-    const size_t offset = index * kChunkSize;
-    const auto chunk = bytes.subspan(offset, (std::min)(kChunkSize, bytes.size() - offset));
-    auto answered = exchange(chunkPacket(chunkCommand, chunk), std::format("{} chunk {} of {}", label, withThousands(index + 1), withThousands(chunks)),
+    const size_t offset = index * packets::kChunkSize;
+    const auto chunk = bytes.subspan(offset, (std::min)(packets::kChunkSize, bytes.size() - offset));
+    auto answered = exchange(packets::chunk(chunkCommand, chunk), std::format("{} chunk {} of {}", label, withThousands(index + 1), withThousands(chunks)),
                              chunkCommand, timing_.reply_timeout);
     if (!answered) return std::unexpected(answered.error());
     progress_.bytes_sent += chunk.size();
@@ -336,25 +287,25 @@ FirmwareFlasher::Step<void> FirmwareFlasher::finishInProgram() {
 }
 
 FirmwareFlasher::Step<McuVersion> FirmwareFlasher::queryVersion() {
-  if (auto flushed = exchange(padded({kPrefix, kFlush}), "flush", std::nullopt, timing_.reply_timeout); !flushed) {
+  if (auto flushed = exchange(packets::flush(), "flush", std::nullopt, timing_.reply_timeout); !flushed) {
     return std::unexpected(flushed.error());
   }
-  auto reply = exchange(padded({kPrefix, kVersion}), "version query", kVersion, timing_.reply_timeout);
+  auto reply = exchange(packets::versionQuery(), "version query", packets::kVersion, timing_.reply_timeout);
   if (!reply) return std::unexpected(reply.error());
   const auto version = parseMcuVersionReply(*reply);
   if (!version) {
     return std::unexpected(
-        Interrupt{Stop::kRestart, std::format("version query: reply {} does not decode", hexOf(*reply))});
+        Interrupt{Stop::kRestart, std::format("version query: reply {} does not decode", packets::shownReply(*reply))});
   }
   return *version;
 }
 
 FirmwareFlasher::Step<void> FirmwareFlasher::resetInto(bool bootloader) {
   const std::string what = bootloader ? "boot selection of bootloader" : "boot selection of program";
-  if (auto selected = exchange(bootSelectPacket(bootloader), what, kBootSelect, timing_.reply_timeout); !selected) {
+  if (auto selected = exchange(packets::bootSelect(bootloader), what, packets::kBootSelect, timing_.reply_timeout); !selected) {
     return std::unexpected(selected.error());
   }
-  if (auto reset = send(padded({kPrefix, kReset}), "reset", true); !reset) return reset;
+  if (auto reset = send(packets::reset(), "reset", true); !reset) return reset;
   transport_.close();
   sleep_(timing_.reset_wait);
   if (auto reopened = transport_.reopen(); !reopened) {
@@ -368,7 +319,7 @@ FirmwareFlasher::Step<void> FirmwareFlasher::drain() {
   int stalls = 0;
   int replies = 0;
   for (;;) {
-    std::vector<uint8_t> reply(kPacketSize);
+    std::vector<uint8_t> reply(packets::kPacketSize);
     const TransferResult r = transport_.readReply(reply, milliseconds(timing_.drain_read_timeout));
     switch (r.status) {
       case TransferStatus::kOk:
@@ -376,7 +327,7 @@ FirmwareFlasher::Step<void> FirmwareFlasher::drain() {
           return std::unexpected(Interrupt{Stop::kReplug, "analyzer keeps sending replies nobody asked for"});
         }
         stalls = 0;
-        log(std::format("late reply drained: {}", hexOf(std::span<const uint8_t>(reply).first(r.transferred))));
+        log(std::format("late reply drained: {}", packets::shownReply(std::span<const uint8_t>(reply).first(r.transferred))));
         continue;
       case TransferStatus::kTimeout:
         return {};
@@ -404,10 +355,10 @@ FirmwareFlasher::Step<std::vector<uint8_t>> FirmwareFlasher::exchange(std::span<
   if (!reply) return std::unexpected(reply.error());
   sleep_(timing_.pace);
   if (expected_command) {
-    const bool accepted = reply->size() >= kReplyHeader && (*reply)[0] == kPrefix &&
-                          (*reply)[1] == *expected_command && (*reply)[2] == kAccepted;
+    const bool accepted = reply->size() >= kReplyHeader && (*reply)[0] == packets::kPrefix &&
+                          (*reply)[1] == *expected_command && (*reply)[2] == packets::kAccepted;
     if (!accepted) {
-      return std::unexpected(Interrupt{Stop::kRestart, std::format("{}: unexpected reply {}", what, hexOf(*reply))});
+      return std::unexpected(Interrupt{Stop::kRestart, std::format("{}: unexpected reply {}", what, packets::shownReply(*reply))});
     }
   }
   return reply;
@@ -439,7 +390,7 @@ FirmwareFlasher::Step<void> FirmwareFlasher::send(std::span<const uint8_t> packe
 
 FirmwareFlasher::Step<std::vector<uint8_t>> FirmwareFlasher::readReply(std::string_view what,
                                                                        std::chrono::milliseconds timeout) {
-  std::vector<uint8_t> reply(kPacketSize);
+  std::vector<uint8_t> reply(packets::kPacketSize);
   const TransferResult r = transport_.readReply(reply, milliseconds(timeout));
   switch (r.status) {
     case TransferStatus::kOk:

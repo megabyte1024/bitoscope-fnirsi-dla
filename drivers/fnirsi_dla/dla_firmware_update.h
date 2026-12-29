@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "bitoscope_driver_usb_cpp.h"
+#include "deadline.h"
 #include "firmware_file.h"
 #include "firmware_flasher.h"
 #include "firmware_parts.h"
@@ -41,15 +42,30 @@ class GatedDevice final : public SampleStreamDevice {
  public:
   GatedDevice(std::shared_ptr<SampleStreamDevice> device, std::shared_ptr<UpdateGate> gate);
 
-  std::expected<void, std::string> sendFramed(FramedCommand cmd, std::span<const uint8_t> payload) override;
+  std::expected<void, std::string> sendFramed(FramedCommand cmd, std::span<const uint8_t> payload,
+                                              const Deadline& deadline) override;
   void streamSamples(bitoscope::plugin::Sink& sink, const bitoscope::plugin::UsbStream& stream) override;
-  EndpointReset endpointResetAfterStream() const override { return device_->endpointResetAfterStream(); }
-  bool packedCapable() const override { return device_->packedCapable(); }
+  bool numberedBlocks() const override { return device_->numberedBlocks(); }
+  bool generatorTakesNearestPeriod() const override { return device_->generatorTakesNearestPeriod(); }
+  uint16_t keptBlocks() const override { return device_->keptBlocks(); }
   std::optional<int32_t> appliedThresholdMillivolts() const override { return device_->appliedThresholdMillivolts(); }
+  [[nodiscard]] std::expected<std::optional<int32_t>, std::string> appliedThresholdWhenReady(
+      const Deadline& deadline) override;
   std::optional<std::string> fpgaRefusal() const override { return device_->fpgaRefusal(); }
   uint8_t lastStreamFault() const override { return device_->lastStreamFault(); }
-  void setOverflowCause(std::function<std::string()> cause) override { device_->setOverflowCause(std::move(cause)); }
-  std::optional<uint16_t> readFpgaRegister(uint16_t reg) override { return device_->readFpgaRegister(reg); }
+  DlaUsbLink usbLink() const override { return device_->usbLink(); }
+  bool lastStreamLeftUsb() const override { return device_->lastStreamLeftUsb(); }
+  OverflowFacts lastOverflowFacts() const override { return device_->lastOverflowFacts(); }
+  void setOverflowCause(std::function<std::string(const OverflowFacts&)> cause) override {
+    device_->setOverflowCause(std::move(cause));
+  }
+  std::optional<uint16_t> readFpgaRegister(uint16_t reg, const Deadline& deadline) override {
+    return device_->readFpgaRegister(reg, deadline);
+  }
+  [[nodiscard]] std::expected<void, std::string> writeFpgaRegister(uint16_t reg, uint16_t value,
+                                                                   const Deadline& deadline) override;
+  [[nodiscard]] std::expected<bool, std::string> cameBackToUsb(const Deadline& deadline) override;
+  [[nodiscard]] std::expected<void, std::string> stopStream() override;
 
  private:
   std::shared_ptr<SampleStreamDevice> device_;

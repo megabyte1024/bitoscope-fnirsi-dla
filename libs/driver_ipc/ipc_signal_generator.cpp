@@ -4,6 +4,7 @@
 
 #include "ipc_signal_generator.h"
 
+#include <format>
 #include <optional>
 #include <string>
 #include <utility>
@@ -69,16 +70,6 @@ std::expected<Bytes, std::string> encodeSquare(const SquareWaveParams& params) {
   });
 }
 
-std::expected<Bytes, std::string> encodeSine(const SineWaveParams& params) {
-  return detail::buildMessage([&](capnp::MessageBuilder& message) {
-    auto root = message.initRoot<w::SineWaveParams>();
-    root.setFrequencyMilliHz(params.frequencyMilliHz);
-    root.setAmplitudeMicrovolts(params.amplitudeMicrovolts);
-    root.setOffsetMicrovolts(params.offsetMicrovolts);
-    root.setPhaseMilliDegrees(params.phaseMilliDegrees);
-  });
-}
-
 std::expected<SignalGeneratorInfo, DecodeError> decodeInfo(std::span<const uint8_t> bytes) {
   SignalGeneratorInfo out;
   auto error = detail::readMessage(bytes, [&](capnp::MessageReader& reader) -> std::optional<DecodeError> {
@@ -118,8 +109,8 @@ std::expected<SignalGeneratorCommand, DecodeError> decodeCommand(std::span<const
       default: {
         const auto member = static_cast<uint16_t>(root.which());
         return DecodeError{DecodeErrorKind::unknownMember,
-                           "unknown siggen command member " + std::to_string(member) +
-                               " (from newer peer that this build does not know)",
+                           std::format("unknown siggen command member {} (from newer peer that this build does not "
+                                       "know)", member),
                            {},
                            member};
       }
@@ -139,21 +130,6 @@ std::expected<SquareWaveParams, DecodeError> decodeSquare(std::span<const uint8_
     out.frequencyMilliHz = root.getFrequencyMilliHz();
     out.dutyPercent = root.getDutyPercent();
     if (out.frequencyMilliHz == 0) return missing("square wave has no frequency");
-    return std::nullopt;
-  });
-  if (error) return std::unexpected(std::move(*error));
-  return out;
-}
-
-std::expected<SineWaveParams, DecodeError> decodeSine(std::span<const uint8_t> bytes) {
-  SineWaveParams out;
-  auto error = detail::readMessage(bytes, [&](capnp::MessageReader& reader) -> std::optional<DecodeError> {
-    auto root = reader.getRoot<w::SineWaveParams>();
-    out.frequencyMilliHz = root.getFrequencyMilliHz();
-    out.amplitudeMicrovolts = root.getAmplitudeMicrovolts();
-    out.offsetMicrovolts = root.getOffsetMicrovolts();
-    out.phaseMilliDegrees = root.getPhaseMilliDegrees();
-    if (out.frequencyMilliHz == 0) return missing("sine wave has no frequency");
     return std::nullopt;
   });
   if (error) return std::unexpected(std::move(*error));

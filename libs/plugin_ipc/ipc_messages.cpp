@@ -5,6 +5,7 @@
 #include "ipc_messages.h"
 
 #include <algorithm>
+#include <format>
 #include <optional>
 #include <span>
 #include <string>
@@ -130,7 +131,6 @@ void buildBody(w::Envelope::Builder root, const LogEvent& in) {
   auto out = root.initLogEvent();
   out.setLevel(static_cast<w::LogLevel>(static_cast<uint16_t>(in.level)));
   if (!in.message.empty()) out.setMessage(asText(in.message));
-  out.setTimestampNs(in.timestampNs);
   if (!in.source.empty()) out.setSource(asText(in.source));
 }
 
@@ -175,7 +175,6 @@ void buildBody(w::Envelope::Builder root, const OpenProgress& in) {
 void buildBody(w::Envelope::Builder root, const Refusal& in) {
   auto out = root.initRefusal();
   if (!in.message.empty()) out.setMessage(asText(in.message));
-  out.setUnknownMember(in.unknownMember);
 }
 
 void buildEnvelope(capnp::MessageBuilder& message, const Envelope& envelope) {
@@ -202,7 +201,7 @@ std::optional<DecodeError> read(w::FacetInfo::Reader in, FacetInfo& out) {
   out.unusable = detail::toString(in.getUnusable());
   for (uint32_t major : in.getMajors()) out.majors.push_back(major);
   if (auto error = props::detail::read(in.getProperties(), out.properties)) {
-    error->message = "facet " + out.name + ": " + error->message;
+    error->message = std::format("facet {}: {}", out.name, error->message);
     return error;
   }
   return std::nullopt;
@@ -214,9 +213,8 @@ std::optional<DecodeError> read(capnp::List<w::FacetRequest>::Reader in, std::ve
     FacetRequest value{detail::toString(request.getName()), request.getMinMajor(), request.getMaxMajor()};
     if (value.name.empty()) return missing("requested facet has no name");
     if (value.maxMajor != 0 && value.minMajor > value.maxMajor) {
-      return missing("handshake's request for " + value.name + ": " + value.name +
-                     "'s version range is empty (minMajor " + std::to_string(value.minMajor) + " > maxMajor " +
-                     std::to_string(value.maxMajor) + ")");
+      return missing(std::format("handshake's request for {}: {}'s version range is empty (minMajor {} > maxMajor {})",
+                                 value.name, value.name, value.minMajor, value.maxMajor));
     }
     out.push_back(std::move(value));
   }
@@ -241,7 +239,7 @@ std::optional<DecodeError> read(w::DeviceInfo::Reader in, DeviceInfo& out, bool 
 
 std::optional<DecodeError> needsRequestId(uint64_t requestId, std::string_view what) {
   if (requestId != 0) return std::nullopt;
-  return missing(std::string(what) + " needs non-zero request id");
+  return missing(std::format("{} needs non-zero request id", what));
 }
 
 std::optional<DecodeError> readBody(w::Envelope::Reader root, Body& body) {
@@ -256,8 +254,8 @@ std::optional<DecodeError> readBody(w::Envelope::Reader root, Body& body) {
       if (auto error = read(in.getRequestedFacets(), out.requestedFacets)) return error;
       if (out.maxMajor == 0) return missing("handshake offers no protocol version (maxMajor is 0)");
       if (out.minMajor > out.maxMajor) {
-        return missing("handshake's version range is empty (minMajor " + std::to_string(out.minMajor) +
-                       " > maxMajor " + std::to_string(out.maxMajor) + ")");
+        return missing(std::format("handshake's version range is empty (minMajor {} > maxMajor {})", out.minMajor,
+                                   out.maxMajor));
       }
       body = std::move(out);
       return std::nullopt;
@@ -306,7 +304,7 @@ std::optional<DecodeError> readBody(w::Envelope::Reader root, Body& body) {
     case w::Envelope::LOG_EVENT: {
       auto in = root.getLogEvent();
       body = LogEvent{static_cast<LogLevel>(static_cast<uint16_t>(in.getLevel())), detail::toString(in.getMessage()),
-                      in.getTimestampNs(), detail::toString(in.getSource())};
+                      detail::toString(in.getSource())};
       return std::nullopt;
     }
     case w::Envelope::DEVICE_LIST: {
@@ -345,7 +343,7 @@ std::optional<DecodeError> readBody(w::Envelope::Reader root, Body& body) {
     }
     case w::Envelope::REFUSAL: {
       auto in = root.getRefusal();
-      body = Refusal{detail::toString(in.getMessage()), in.getUnknownMember()};
+      body = Refusal{detail::toString(in.getMessage())};
       return std::nullopt;
     }
     case w::Envelope::WATCH_FAILED: {
@@ -365,8 +363,8 @@ std::optional<DecodeError> readBody(w::Envelope::Reader root, Body& body) {
   }
   const auto member = static_cast<uint16_t>(root.which());
   return DecodeError{DecodeErrorKind::unknownMember,
-                     "unknown Envelope member " + std::to_string(member) +
-                         " (message from newer peer that this build does not know)",
+                     std::format("unknown Envelope member {} (message from newer peer that this build does not know)",
+                                 member),
                      {},
                      member};
 }

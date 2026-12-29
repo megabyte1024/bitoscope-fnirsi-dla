@@ -10,11 +10,14 @@
 #include <format>
 #include <vector>
 
-#include "number_text.h"
+#include "numbers_as_text.h"
+
 
 namespace fnirsi {
 
 namespace {
+
+using bitoscope::display_text::withThousands;
 
 constexpr size_t kHeaderSize = 0x58;
 constexpr size_t kImageEntrySize = 0x2C;
@@ -51,10 +54,6 @@ constexpr std::array kKnownFirmware{
 uint32_t readU32(std::span<const uint8_t> file, size_t at) {
   return uint32_t{file[at]} | (uint32_t{file[at + 1]} << 8) | (uint32_t{file[at + 2]} << 16) |
          (uint32_t{file[at + 3]} << 24);
-}
-
-std::string_view channelsOf(FirmwareModel model) {
-  return model == FirmwareModel::k16Channels ? "16-channel" : "32-channel";
 }
 
 bool readable(std::string_view name) {
@@ -153,34 +152,6 @@ std::optional<FirmwareModel> firmwareModelOfDevice(std::string_view device_name)
   if (device_name == "DL16") return FirmwareModel::k16Channels;
   if (device_name == "DL32") return FirmwareModel::k32Channels;
   return std::nullopt;
-}
-
-std::expected<void, FitRefusal> checkFirmwareFitsAnalyzer(const FirmwareFile& file, std::string_view file_name,
-                                                         std::optional<FirmwareModel> analyzer,
-                                                         FlashConfirmations confirmed) {
-  if (!analyzer) {
-    return std::unexpected(FitRefusal{FitRefusalKind::kAnalyzerModelUnknown,
-                                      "Analyzer is in update mode and cannot report its model. Choose its "
-                                      "number of channels: 16 or 32."});
-  }
-  const std::optional<FirmwareModel> fileModel = file.known_model ? file.known_model : firmwareModelHintOf(file_name);
-  if (!file.known_model && !confirmed.unknown_file) {
-    const std::string hint =
-        fileModel ? std::format(" (its name suggests {} analyzers)", channelsOf(*fileModel)) : std::string();
-    return std::unexpected(FitRefusal{
-        FitRefusalKind::kUnknownFile,
-        std::format("This file is not one of FNIRSI firmware files known to bitoscope{}. Install it only if you are "
-                    "sure it is made for your {} analyzer. File fingerprint (SHA-256): {}.",
-                    hint, channelsOf(*analyzer), sha256Hex(file.sha256))});
-  }
-  if (fileModel && *fileModel != *analyzer && !confirmed.other_model) {
-    return std::unexpected(FitRefusal{
-        FitRefusalKind::kOtherModel,
-        std::format("This firmware file is for {} analyzers; your analyzer is {} model. Installing it can damage "
-                    "your analyzer.",
-                    channelsOf(*fileModel), channelsOf(*analyzer))});
-  }
-  return {};
 }
 
 }

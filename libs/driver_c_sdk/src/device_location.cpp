@@ -4,6 +4,7 @@
 
 #include "device_location.h"
 
+#include <format>
 #include <utility>
 #include <vector>
 
@@ -24,15 +25,15 @@ std::optional<std::string_view> transportName(bitoscope_transport transport) {
 }
 
 std::expected<plugin::Location, std::string> locationOf(const bitoscope_found_device& device) {
-  const std::string about = "device \"" + std::string(device.id != nullptr ? device.id : "") + "\"";
+  const std::string about = std::format("device \"{}\"", device.id != nullptr ? device.id : "");
   const auto name = transportName(device.transport);
   if (!name) {
-    return std::unexpected(about + " has transport " + std::to_string(static_cast<int>(device.transport)) +
-                           ", none of BITOSCOPE_TRANSPORT_NONE, _USB, _SERIAL, _NETWORK");
+    return std::unexpected(std::format("{} has transport {}, none of BITOSCOPE_TRANSPORT_NONE, _USB, _SERIAL, _NETWORK",
+                                       about, static_cast<int>(device.transport)));
   }
   if (device.transport == BITOSCOPE_TRANSPORT_NONE) return plugin::Location{};
   if (device.place == nullptr || device.place_size == 0) {
-    return std::unexpected(about + " is on " + std::string(*name) + " but gives no place");
+    return std::unexpected(std::format("{} is on {} but gives no place", about, *name));
   }
   return plugin::Location{static_cast<plugin::Transport>(device.transport),
                           std::vector<uint8_t>(device.place, device.place + device.place_size)};

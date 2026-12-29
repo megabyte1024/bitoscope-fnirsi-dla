@@ -4,9 +4,6 @@
 
 #pragma once
 
-// WHY: CREATE_NO_WINDOW: a Ctrl+C in the host's console must reach the host, not kill every plugin mid-capture.
-// HANDLE_LIST names the child's handles only, so a concurrent spawn cannot hold another plugin's stdout open.
-
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -14,6 +11,7 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <string>
@@ -49,6 +47,7 @@ struct PluginProcessOptions {
   std::string name;
   StderrLineFn onStderrLine;
   cpu::WorkPlacement placement = {};
+  std::optional<uint64_t> memoryLimitBytes = {};
 };
 
 class PluginProcess final : public PluginLink {
@@ -61,8 +60,8 @@ class PluginProcess final : public PluginLink {
 
   const std::string& name() const override;
   ipc::ByteSource& fromPlugin() override;
-  ipc::ByteSink& toPlugin() override;
-  void shutdown(std::chrono::milliseconds grace) override;
+  std::expected<void, WriteError> write(std::span<const uint8_t> bytes, Deadline until) override;
+  bool shutdown(std::chrono::milliseconds grace) override;
   std::optional<int> waitForExit(std::chrono::milliseconds wait) override;
 
   void closeInput();
@@ -73,6 +72,8 @@ class PluginProcess final : public PluginLink {
 
  private:
   explicit PluginProcess(std::unique_ptr<Native> native);
+  bool exitSeen() const;
+  std::optional<int> lookForEnd(const std::lock_guard<std::mutex>& holding);
   std::unique_ptr<Native> native_;
 };
 

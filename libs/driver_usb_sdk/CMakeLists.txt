@@ -28,6 +28,7 @@ add_library(bitoscope_driver_usb STATIC
     src/libusb_bus.cpp
     src/libusb_context.cpp
     src/libusb_stream_transport.cpp
+    src/thread_cpu.cpp
 )
 target_include_directories(bitoscope_driver_usb PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(bitoscope_driver_usb PRIVATE bitoscope_libusb)
@@ -35,6 +36,9 @@ target_compile_features(bitoscope_driver_usb PUBLIC cxx_std_23)
 bitoscope_enable_warnings(bitoscope_driver_usb)
 
 add_library(bitoscope_driver_usb_sdk STATIC
+    src/block_keeper.cpp
+    src/data_gap_watch.cpp
+    src/delivery_lag.cpp
     src/device_change_source.cpp
     src/usb_device_api.cpp
     src/usb_source.cpp
@@ -55,6 +59,7 @@ target_link_libraries(bitoscope_driver_usb_sdk
     PRIVATE
         bitoscope_driver_c_sdk_internal
         bitoscope_driver_usb
+        bitoscope_display_text
 )
 if(WIN32)
   target_link_libraries(bitoscope_driver_usb_sdk PRIVATE cfgmgr32)

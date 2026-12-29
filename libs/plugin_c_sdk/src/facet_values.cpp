@@ -5,6 +5,7 @@
 #include "facet_values.h"
 
 #include <algorithm>
+#include <format>
 #include <set>
 #include <utility>
 
@@ -30,14 +31,14 @@ std::expected<void, PropertyRefusal> checkValues(std::string_view facet, const s
     const props::Property* property = model::findProperty(tree, value.id);
     if (property == nullptr) {
       return std::unexpected(PropertyRefusal{
-          "setProperties refused: facet \"" + std::string(facet) + "\" has no property \"" + value.id + "\"", value.id});
+          std::format("setProperties refused: facet \"{}\" has no property \"{}\"", facet, value.id), value.id});
     }
     if (!given.insert(value.id).second) {
       return std::unexpected(PropertyRefusal{
-          "setProperties refused: \"" + property->name + "\" is given twice in one request", value.id});
+          std::format("setProperties refused: \"{}\" is given twice in one request", property->name), value.id});
     }
     if (auto allowed = model::checkValue(*property, value, capturing); !allowed) {
-      return std::unexpected(PropertyRefusal{"setProperties refused: " + allowed.error(), value.id});
+      return std::unexpected(PropertyRefusal{std::format("setProperties refused: {}", allowed.error()), value.id});
     }
   }
   return {};

@@ -1,8 +1,5 @@
 # SPDX-License-Identifier: MIT
 
-# WHY: Every union's first member is `none :Void`: an all-zero message decodes as it and is refused.
-# Enum names avoid C++ macro names (ERROR, DEBUG): generated code is upper case; windows.h defines ERROR.
-
 @0xf2165ec1225a4014;
 
 using Cxx = import "/capnp/c++.capnp";
@@ -31,6 +28,7 @@ enum UnavailableReason {
   noPermission @2;
   firmwareLoading @3;
   other @4;
+  noAnswerYet @5;
 }
 
 struct DeviceInfo {
@@ -43,7 +41,6 @@ struct DeviceInfo {
   identified @6 :Bool;
 }
 
-# WHY: FacetRequest.name stays field @0: an old host's List(Text) reads as List(FacetRequest) with names only.
 struct FacetRequest {
   name @0 :Text;
   minMajor @1 :UInt32;
@@ -103,8 +100,7 @@ enum LogLevel {
 struct LogEvent {
   level @0 :LogLevel;
   message @1 :Text;
-  timestampNs @2 :Int64;
-  source @3 :Text;
+  source @2 :Text;
 }
 
 struct DeviceList {
@@ -129,7 +125,6 @@ struct WatchFailed {
 
 struct Refusal {
   message @0 :Text;
-  unknownMember @1 :UInt16;
 }
 
 struct ListAgain {}

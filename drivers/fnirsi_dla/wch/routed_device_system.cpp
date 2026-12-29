@@ -41,6 +41,8 @@ class RoutedDeviceSystem final : public UsbDeviceSystem, public WchRoute {
   void release(uint8_t interfaceNumber) override { chosen_->release(interfaceNumber); }
   void close() override { chosen_->close(); }
   UsbLinkSpeed speed() override { return chosen_->speed(); }
+  std::expected<UsbStrings, UsbCall> strings(size_t listed) override { return primary_->strings(listed); }
+  std::expected<std::string, UsbCall> string(UsbStringKind kind) override { return chosen_->string(kind); }
   UsbCall bulk(uint8_t endpoint, std::span<uint8_t> data, uint32_t timeoutMs) override {
     return chosen_->bulk(endpoint, data, timeoutMs);
   }
@@ -52,6 +54,10 @@ class RoutedDeviceSystem final : public UsbDeviceSystem, public WchRoute {
     return chosen_->streamTransport(endpoint);
   }
   bool openedOnWch() const override { return wch_ != nullptr && chosen_ == wch_.get(); }
+  bool keepsRequest() override {
+    auto* route = openedOnWch() ? dynamic_cast<WchRoute*>(chosen_) : nullptr;
+    return route != nullptr && route->keepsRequest();
+  }
   std::expected<std::vector<uint8_t>, std::string> descriptor(uint8_t type, uint8_t index,
                                                               uint16_t language) const override {
     if (!openedOnWch()) return std::unexpected(std::string("device is not on WCH driver"));

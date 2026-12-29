@@ -11,7 +11,6 @@
 #include <optional>
 #include <span>
 #include <string>
-#include <string_view>
 #include <vector>
 
 #include "usb_device.h"
@@ -65,7 +64,6 @@ using WchLister = std::function<std::expected<std::vector<WchListedDevice>, UsbC
 using WchOtherUser = std::function<std::optional<std::string>()>;
 
 inline constexpr uint32_t kWchCancelLimitMs = 2000;
-inline constexpr std::string_view kWchHaltedEndpointText = "device halted endpoint";
 inline constexpr uint32_t kWchDriverMarginMs = 1000;
 
 std::string wchErrorName(uint32_t windowsError);

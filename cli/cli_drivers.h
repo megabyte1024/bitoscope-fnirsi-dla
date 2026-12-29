@@ -4,18 +4,18 @@
 
 #pragma once
 
-// WHY: Several devices found and none named: refuse and list them, never pick one, because choosing starts hardware.
-
 #include <cstdint>
 #include <expected>
 #include <filesystem>
-#include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
+#include <stop_token>
 #include <string>
 #include <string_view>
 #include <vector>
 
+#include "device_link.h"
 #include "ipc_la_acquisition.h"
 #include "ipc_messages.h"
 #include "pipe_driver_host.h"
@@ -57,14 +57,16 @@ class CaptureEvents {
 
  private:
   mutable std::mutex mutex_;
-  std::map<uint64_t, ipc::la::CaptureEnded> ended_;
   std::optional<ipc::la::CaptureEnded> latest_;
 };
 
-std::string describeCaptureEnd(const ipc::la::CaptureEnded& ended);
+struct OpenedDriver {
+  host::pipe::DriverDevice session;
+  std::shared_ptr<host::DeviceLink> link;
+};
 
-std::expected<host::pipe::DriverDevice, std::string> openDevice(host::PipeDriverHost& host, std::string_view driver_name,
-                                                                std::string_view device,
-                                                                const std::filesystem::path& directory);
+std::expected<OpenedDriver, std::string> openDevice(const host::PipeDriverHost& host, std::string_view driver_name,
+                                                    std::string_view device, const std::filesystem::path& directory,
+                                                    const std::stop_token& stop = {});
 
 }

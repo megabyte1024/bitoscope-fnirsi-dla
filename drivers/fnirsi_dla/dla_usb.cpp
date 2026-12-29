@@ -3,7 +3,10 @@
  */
 
 #include <format>
+#include <functional>
+#include <map>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <string>
 #include <string_view>
@@ -18,11 +21,11 @@
 
 namespace fnirsi {
 
-namespace {
-
 std::expected<std::vector<bitoscope::plugin::FoundDevice>, std::string> dlaOnUsb() {
   return listDlaOnUsb(wch::makeDlaDeviceSystem);
 }
+
+namespace {
 
 using UnitAppearance = std::pair<std::string, std::string>;
 
@@ -35,30 +38,40 @@ bitoscope::plugin::DeviceFailure silentUnitFailure(std::string_view cause) {
 
 class SdkDlaUsb final : public DlaUsb {
  public:
-  explicit SdkDlaUsb(bool keep_identified_unit_open) : keep_identified_unit_open_(keep_identified_unit_open) {}
+  SdkDlaUsb(AnalyzerList analyzers, bool keep_identified_unit_open)
+      : analyzers_(std::move(analyzers)), keep_identified_unit_open_(keep_identified_unit_open) {}
 
   std::expected<DlaIdentity, bitoscope::plugin::DeviceFailure> readIdentity(
       const bitoscope::plugin::FoundDevice& unit) override {
     const UnitAppearance appearance{unit.id, unit.appearanceKey};
-    if (silent_.contains(appearance)) return std::unexpected(silentUnitFailure({}));
-    kept_.reset();
+    if (isSilent(appearance)) return std::unexpected(silentUnitFailure({}));
+    keep(nullptr);
     auto device = std::make_shared<FnirsiDevice>();
-    auto identity = device->readIdentityAt(unit, keep_identified_unit_open_);
-    if (identity && keep_identified_unit_open_) kept_ = std::move(device);
+    device->findAnalyzersWith(analyzers_);
+    bool restart_wanted = false;
+    auto identity = device->readIdentityAt(unit, keep_identified_unit_open_, [this, &unit, &restart_wanted] {
+      restart_wanted = true;
+      return mayRestartOnceMore(unit.id);
+    });
+    if (identity && !restart_wanted) forgetRestartsOf(unit.id);
+    if (identity && keep_identified_unit_open_) keep(std::move(device));
     if (!identity && device->firstQueryUnansweredByUnknownUnit()) {
-      silent_.insert(appearance);
+      rememberSilent(appearance);
       return std::unexpected(silentUnitFailure(identity.error().detail));
     }
     return identity;
   }
 
-  std::expected<OpenedDla, bitoscope::plugin::DeviceFailure> open(const bitoscope::plugin::FoundDevice& unit) override {
-    if (silent_.contains(UnitAppearance{unit.id, unit.appearanceKey})) return std::unexpected(silentUnitFailure({}));
-    auto device = kept_ ? std::exchange(kept_, nullptr) : std::make_shared<FnirsiDevice>();
-    if (auto opened = device->openAt(unit); !opened) return std::unexpected(opened.error());
+  std::expected<OpenedDla, bitoscope::plugin::DeviceFailure> open(
+      const bitoscope::plugin::FoundDevice& unit, const std::function<void()>& tell_usb_restart) override {
+    if (isSilent(UnitAppearance{unit.id, unit.appearanceKey})) return std::unexpected(silentUnitFailure({}));
+    auto device = takeKept();
+    if (!device) device = std::make_shared<FnirsiDevice>();
+    device->findAnalyzersWith(analyzers_);
+    if (auto opened = device->openAt(unit, tell_usb_restart); !opened) return std::unexpected(opened.error());
     const ConnectInfo& info = device->connectInfo();
-    UpdateTransportFactory handOver = [device, unit]() -> std::unique_ptr<UpdateTransport> {
-      return std::make_unique<UsbUpdateTransport>(device->handOverUsb(), unit, &dlaOnUsb);
+    UpdateTransportFactory handOver = [device, unit, analyzers = analyzers_]() -> std::unique_ptr<UpdateTransport> {
+      return std::make_unique<UsbUpdateTransport>(device->handOverUsb(), unit, analyzers, &isForeignUsbDevice);
     };
     if (device->inBootloader()) {
       const bool bootloaderNext = info.mcu_version.next_start == NextStart::kBootloader;
@@ -74,15 +87,61 @@ class SdkDlaUsb final : public DlaUsb {
   }
 
  private:
-  bool keep_identified_unit_open_;
+  bool isSilent(const UnitAppearance& appearance) const {
+    std::lock_guard lock(mutex_);
+    return silent_.contains(appearance);
+  }
+
+  void rememberSilent(const UnitAppearance& appearance) {
+    std::lock_guard lock(mutex_);
+    silent_.insert(appearance);
+  }
+
+  bool mayRestartOnceMore(const std::string& unit_id) {
+    constexpr int kMostRestartsInSuccession = 3;
+    {
+      std::lock_guard lock(mutex_);
+      int& restarts = restarts_for_identity_[unit_id];
+      if (restarts < kMostRestartsInSuccession) {
+        ++restarts;
+        return true;
+      }
+    }
+    bitoscope::plugin::log(bitoscope::plugin::LogLevel::warning,
+                           "DLA {} still answers with wrong bytes after it was told {} times in succession to restart its "
+                           "USB; it is not told again before it answers right",
+                           unit_id, kMostRestartsInSuccession);
+    return false;
+  }
+
+  void forgetRestartsOf(const std::string& unit_id) {
+    std::lock_guard lock(mutex_);
+    restarts_for_identity_.erase(unit_id);
+  }
+
+  std::shared_ptr<FnirsiDevice> takeKept() {
+    std::lock_guard lock(mutex_);
+    return std::exchange(kept_, nullptr);
+  }
+
+  void keep(std::shared_ptr<FnirsiDevice> device) {
+    std::shared_ptr<FnirsiDevice> closesAfterUnlock;
+    std::lock_guard lock(mutex_);
+    closesAfterUnlock = std::exchange(kept_, std::move(device));
+  }
+
+  const AnalyzerList analyzers_;
+  const bool keep_identified_unit_open_;
+  mutable std::mutex mutex_;
   std::shared_ptr<FnirsiDevice> kept_;
   std::set<UnitAppearance> silent_;
+  std::map<std::string, int> restarts_for_identity_;
 };
 
 }
 
-std::unique_ptr<DlaUsb> makeDlaUsb(bool keep_identified_unit_open) {
-  return std::make_unique<SdkDlaUsb>(keep_identified_unit_open);
+std::unique_ptr<DlaUsb> makeDlaUsb(AnalyzerList analyzers, bool keep_identified_unit_open) {
+  return std::make_unique<SdkDlaUsb>(std::move(analyzers), keep_identified_unit_open);
 }
 
 bool drivesOneDevice(std::span<const char* const> args) {

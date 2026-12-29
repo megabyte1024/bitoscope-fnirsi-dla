@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <format>
 #include <mutex>
 #include <string>
 
@@ -44,7 +45,7 @@ int addDeclaredAbbreviation(const char* upper, const char* shown, int alsoWord) 
   const dt::Abbreviation entry{upper != nullptr ? std::string(upper) : std::string(),
                                shown != nullptr ? std::string(shown) : std::string(), alsoWord != 0};
   if (const auto problem = dt::problemWith(entry)) {
-    logLine(ipc::LogLevel::error, "bitoscope_add_abbreviation: " + *problem);
+    logLine(ipc::LogLevel::error, std::format("bitoscope_add_abbreviation: {}", *problem));
     return BITOSCOPE_ERROR;
   }
   {

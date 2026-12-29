@@ -33,13 +33,14 @@ FirmwareUpdateClient::FirmwareUpdateClient(FacetClient client, ipc::firmware::Fi
 std::expected<ipc::firmware::FirmwareUpdateInfo, std::string> FirmwareUpdateClient::parseInfo(
     std::span<const uint8_t> info) {
   auto parsed = fw::decodeInfo(info);
-  if (!parsed) return std::unexpected("firmware update facet's info cannot be read: " + parsed.error().message);
+  if (!parsed) return std::unexpected(std::format("firmware update facet's info cannot be read: {}",
+                                                  parsed.error().message));
   return std::move(*parsed);
 }
 
 std::expected<std::string, std::string> FirmwareUpdateClient::send(const fw::FirmwareUpdateCommand& command) {
   const auto bytes = fw::encodeCommand(command);
-  if (!bytes) return std::unexpected("firmware update command cannot be encoded: " + bytes.error());
+  if (!bytes) return std::unexpected(std::format("firmware update command cannot be encoded: {}", bytes.error()));
   return client_.call(std::string_view(reinterpret_cast<const char*>(bytes->data()), bytes->size()));
 }
 
@@ -48,7 +49,7 @@ std::expected<uint32_t, std::string> FirmwareUpdateClient::upload(std::span<cons
   if (file.empty()) return std::unexpected("firmware file is empty");
   if (piece_bytes == 0) piece_bytes = kFirmwareUploadPieceBytes;
   auto begun = send(fw::BeginUpload{file.size(), std::string(file_name)});
-  if (!begun) return std::unexpected("upload could not start: " + begun.error());
+  if (!begun) return std::unexpected(std::format("upload could not start: {}", begun.error()));
   auto id = decoded(fw::decodeUploadReply, *begun, "upload start");
   if (!id) return std::unexpected(id.error());
   const size_t pieces = (file.size() + piece_bytes - 1) / piece_bytes;
@@ -65,7 +66,7 @@ std::expected<ipc::firmware::CheckReply, std::string> FirmwareUpdateClient::chec
                                                                                   std::string_view model,
                                                                                   FirmwareConfirmations confirmed) {
   auto answer = send(fw::Check{upload_id, std::string(model), confirmed.unknown_file, confirmed.other_model});
-  if (!answer) return std::unexpected("firmware check failed: " + answer.error());
+  if (!answer) return std::unexpected(std::format("firmware check failed: {}", answer.error()));
   return decoded(fw::decodeCheckReply, *answer, "check");
 }
 
@@ -78,7 +79,7 @@ std::expected<void, std::string> FirmwareUpdateClient::start(uint32_t upload_id,
 
 std::expected<ipc::firmware::CancelAnswer, std::string> FirmwareUpdateClient::cancel(bool confirm_cannot_capture) {
   auto answer = send(fw::Cancel{confirm_cannot_capture});
-  if (!answer) return std::unexpected("cancel failed: " + answer.error());
+  if (!answer) return std::unexpected(std::format("cancel failed: {}", answer.error()));
   auto reply = decoded(fw::decodeCancelReply, *answer, "cancel");
   if (!reply) return std::unexpected(reply.error());
   return reply->answer;
@@ -92,7 +93,7 @@ std::expected<void, std::string> FirmwareUpdateClient::startProgram() {
 
 std::expected<ipc::firmware::StatusReply, std::string> FirmwareUpdateClient::status() {
   auto answer = send(fw::Status{});
-  if (!answer) return std::unexpected("status failed: " + answer.error());
+  if (!answer) return std::unexpected(std::format("status failed: {}", answer.error()));
   return decoded(fw::decodeStatusReply, *answer, "status");
 }
 

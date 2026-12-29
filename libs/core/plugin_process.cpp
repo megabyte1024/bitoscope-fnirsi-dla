@@ -3,11 +3,15 @@
  */
 
 #include "plugin_process.h"
+#include "path_text.h"
+#include "wait_guard.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
-#include <condition_variable>
+#include <chrono>
 #include <cstring>
+#include <format>
 #include <mutex>
 #include <system_error>
 #include <thread>
@@ -31,11 +35,16 @@
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#if defined(__linux__)
+#include <sys/resource.h>
+#endif
 
 extern char** environ;
 #endif
 
 namespace bitoscope::host {
+
+using display_text::pathText;
 
 StderrLines::StderrLines(std::string prefix, StderrLineFn sink) : prefix_(std::move(prefix)), sink_(std::move(sink)) {}
 
@@ -58,38 +67,43 @@ void StderrLines::finish() {
 }
 
 void StderrLines::emit() {
-  if (sink_) sink_(prefix_ + ": " + line_);
+  if (sink_) sink_(std::format("{}: {}", prefix_, line_));
   line_.clear();
 }
 
 namespace {
 
-std::string pathText(const std::filesystem::path& path) {
-  const std::u8string text = path.u8string();
-  return std::string(reinterpret_cast<const char*>(text.data()), text.size());
-}
-
 void placeStderrThread(const cpu::WorkPlacement& placement, const std::string& prefix, const StderrLineFn& sink) {
   if (placement.asksNothing()) return;
-  if (auto placed = cpu::applyToThisThread(placement); !placed && sink) sink(prefix + ": stderr thread: " + placed.error());
+  if (auto placed = cpu::applyToThisThread(placement); !placed && sink) {
+    sink(std::format("{}: stderr thread: {}", prefix, placed.error()));
+  }
 }
 
-struct DoneFlag {
-  std::mutex mutex;
-  std::condition_variable cv;
-  bool done = false;
+WriteError notReadInTime(bool cut) {
+  return cut ? WriteError{WriteFailure::Cut, "plugin stopped reading its stdin in middle of message"}
+             : WriteError{WriteFailure::TimedOut, "plugin does not read its stdin"};
+}
 
-  void set() {
-    {
-      std::lock_guard lock(mutex);
-      done = true;
-    }
-    cv.notify_all();
+WriteError inputClosed(std::size_t written) {
+  return WriteError{written == 0 ? WriteFailure::Failed : WriteFailure::Cut, "plugin's stdin is closed"};
+}
+
+class KillLimit {
+ public:
+  void startOnce() {
+    Deadline notStarted = Deadline::max();
+    until_.compare_exchange_strong(notStarted, std::chrono::steady_clock::now() + kKilledProgramIsGoneAfter);
   }
-  bool waitFor(std::chrono::milliseconds limit) {
-    std::unique_lock lock(mutex);
-    return cv.wait_for(lock, limit, [this] { return done; });
+  bool started() const { return until_.load() != Deadline::max(); }
+  std::chrono::milliseconds left() const {
+    return std::chrono::ceil<std::chrono::milliseconds>(until_.load() - std::chrono::steady_clock::now());
   }
+
+ private:
+  static constexpr std::chrono::milliseconds kKilledProgramIsGoneAfter{5000};
+
+  std::atomic<Deadline> until_{Deadline::max()};
 };
 
 }
@@ -98,22 +112,24 @@ struct DoneFlag {
 
 namespace {
 
-// WHY: Plugin output pipe is 1 MiB: the small default made every 32 KiB event write wait for the host's reader.
-constexpr DWORD kPluginOutputPipeBytes = 1024 * 1024;
+constexpr DWORD kLargestEventWriteBytes = 32 * 1024;
+constexpr DWORD kPluginOutputPipeBytes = 32 * kLargestEventWriteBytes;
+constexpr DWORD kPluginInputPipeBytes = 64 * 1024;
+constexpr DWORD kPluginErrorPipeBytes = 4 * 1024;
 
 std::string windowsError(DWORD error) {
   char* text = nullptr;
   const DWORD length = FormatMessageA(
       FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, nullptr, error,
       MAKELANGID(LANG_ENGLISH, SUBLANG_ENGLISH_US), reinterpret_cast<char*>(&text), 0, nullptr);
-  std::string out = "error " + std::to_string(error);
+  std::string out = std::format("error {}", error);
   if (length != 0 && text != nullptr) {
     std::string message(text, length);
     while (!message.empty() && (message.back() == '\n' || message.back() == '\r' || message.back() == ' ' ||
                                 message.back() == '.')) {
       message.pop_back();
     }
-    out += " (" + message + ")";
+    out += std::format(" ({})", message);
   }
   if (text != nullptr) LocalFree(text);
   return out;
@@ -165,7 +181,6 @@ class Handle {
     return *this;
   }
   HANDLE get() const { return handle_; }
-  HANDLE* out() { return &handle_; }
   void reset() {
     if (handle_ != nullptr && handle_ != INVALID_HANDLE_VALUE) CloseHandle(handle_);
     handle_ = nullptr;
@@ -177,61 +192,86 @@ class Handle {
 
 class PipeSource final : public ipc::ByteSource {
  public:
-  explicit PipeSource(Handle handle) : handle_(std::move(handle)) {}
+  PipeSource(Handle handle, Handle arrived, Handle end)
+      : handle_(std::move(handle)), arrived_(std::move(arrived)), end_(std::move(end)) {}
 
   std::expected<std::size_t, std::string> read(std::span<uint8_t> into) override {
-    DWORD got = 0;
+    if (leftAfterEnd_ == 0) return std::size_t{0};
+    const bool beginsAfterEnd = WaitForSingleObject(end_.get(), 0) == WAIT_OBJECT_0;
     const DWORD want = into.size() > 0x7FFFFFFF ? 0x7FFFFFFF : static_cast<DWORD>(into.size());
-    reading_.store(true);
-    const BOOL ok = ReadFile(handle_.get(), into.data(), want, &got, nullptr);
-    const DWORD error = ok ? 0 : GetLastError();
-    reading_.store(false);
+    OVERLAPPED io{};
+    io.hEvent = arrived_.get();
+    DWORD got = 0;
+    bool ok = ReadFile(handle_.get(), into.data(), want, nullptr, &io) != FALSE;
+    DWORD error = ok ? ERROR_SUCCESS : GetLastError();
+    if (ok || error == ERROR_IO_PENDING) {
+      if (!ok && !arrivesBeforeEnd()) CancelIoEx(handle_.get(), &io);
+      ok = GetOverlappedResult(handle_.get(), &io, &got, TRUE) != FALSE;
+      error = ok ? ERROR_SUCCESS : GetLastError();
+    }
     if (!ok) {
       if (error == ERROR_BROKEN_PIPE || error == ERROR_HANDLE_EOF || error == ERROR_OPERATION_ABORTED) {
-        ended_.store(true);
         return std::size_t{0};
       }
-      return std::unexpected("reading plugin's stdout failed: " + windowsError(error));
+      return std::unexpected(std::format("reading plugin's stdout failed: {}", windowsError(error)));
     }
-    if (got == 0) ended_.store(true);
+    if (beginsAfterEnd) leftAfterEnd_ -= (std::min)(leftAfterEnd_, got);
     return static_cast<std::size_t>(got);
   }
 
-  void cancelIfStuck(std::chrono::milliseconds patience) {
-    const auto deadline = std::chrono::steady_clock::now() + patience;
-    while (!ended_.load() && reading_.load() && std::chrono::steady_clock::now() < deadline) {
-      std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    }
-    if (!ended_.load() && reading_.load()) CancelIoEx(handle_.get(), nullptr);
-  }
+  void waitForNothingMore() { SetEvent(end_.get()); }
 
  private:
+  bool arrivesBeforeEnd() const {
+    const std::array either{arrived_.get(), end_.get()};
+    return WaitForMultipleObjects(static_cast<DWORD>(either.size()), either.data(), FALSE, INFINITE) == WAIT_OBJECT_0;
+  }
+
   Handle handle_;
-  std::atomic<bool> reading_{false};
-  std::atomic<bool> ended_{false};
+  Handle arrived_;
+  Handle end_;
+  DWORD leftAfterEnd_ = kPluginOutputPipeBytes;
 };
 
-class PipeSink final : public ipc::ByteSink {
+class PipeSink {
  public:
-  explicit PipeSink(Handle handle) : handle_(std::move(handle)) {}
-  ~PipeSink() override {
+  PipeSink(Handle handle, Handle written) : handle_(std::move(handle)), written_(std::move(written)) {}
+  ~PipeSink() {
     closed_.store(true);
     std::lock_guard lock(mutex_);
     handle_.reset();
   }
 
-  std::expected<void, std::string> write(std::span<const uint8_t> bytes) override {
-    std::lock_guard lock(mutex_);
-    if (closed_.load()) return std::unexpected(std::string("plugin's stdin is closed"));
+  std::expected<void, WriteError> write(std::span<const uint8_t> bytes, Deadline until) {
+    std::unique_lock lock(mutex_, std::defer_lock);
+    if (!lock.try_lock_until(until)) return std::unexpected(notReadInTime(false));
     std::size_t done = 0;
     while (done < bytes.size()) {
+      if (closed_.load()) return std::unexpected(inputClosed(done));
       const std::size_t left = bytes.size() - done;
-      const DWORD chunk = left > 0x7FFFFFFF ? 0x7FFFFFFF : static_cast<DWORD>(left);
+      const DWORD piece = left > 0x7FFFFFFF ? 0x7FFFFFFF : static_cast<DWORD>(left);
+      OVERLAPPED io{};
+      io.hEvent = written_.get();
       DWORD wrote = 0;
-      if (!WriteFile(handle_.get(), bytes.data() + done, chunk, &wrote, nullptr)) {
-        return std::unexpected("writing plugin's stdin failed: " + windowsError(GetLastError()));
+      bool ok = WriteFile(handle_.get(), bytes.data() + done, piece, nullptr, &io) != FALSE;
+      DWORD error = ok ? ERROR_SUCCESS : GetLastError();
+      if (ok || error == ERROR_IO_PENDING) {
+        if (!ok && WaitForSingleObject(io.hEvent, millisecondsUntil(until)) != WAIT_OBJECT_0) CancelIoEx(handle_.get(), &io);
+        constexpr BOOL untilSystemLetsGoOfIoAndBytes = TRUE;
+        ok = GetOverlappedResult(handle_.get(), &io, &wrote, untilSystemLetsGoOfIoAndBytes) != FALSE;
+        error = ok ? ERROR_SUCCESS : GetLastError();
       }
-      done += wrote;
+      if (ok) {
+        done += wrote;
+        continue;
+      }
+      if (closed_.load()) return std::unexpected(inputClosed(done));
+      if (error == ERROR_OPERATION_ABORTED) {
+        closed_.store(true);
+        return std::unexpected(notReadInTime(true));
+      }
+      return std::unexpected(WriteError{WriteFailure::Failed, std::format("writing plugin's stdin failed: {}",
+                                                                          windowsError(error))});
     }
     return {};
   }
@@ -243,43 +283,121 @@ class PipeSink final : public ipc::ByteSink {
   }
 
  private:
+  static DWORD millisecondsUntil(Deadline until) {
+    const auto left = std::chrono::ceil<std::chrono::milliseconds>(until - std::chrono::steady_clock::now()).count();
+    return static_cast<DWORD>((std::max<int64_t>)(0, (std::min<int64_t>)(left, 0x7FFFFFFE)));
+  }
+
   std::timed_mutex mutex_;
   std::atomic<bool> closed_{false};
   Handle handle_;
+  Handle written_;
 };
+
+struct Pipe {
+  Handle host;
+  Handle plugin;
+};
+
+enum class Flow { ToPlugin, FromPlugin };
+
+std::expected<Pipe, DWORD> makeOverlappedPipe(Flow flow, DWORD bytes) {
+  static std::atomic<uint64_t> made{0};
+  const std::wstring name =
+      std::format(L"\\\\.\\pipe\\bitoscope-{}-{}", GetCurrentProcessId(), made.fetch_add(1));
+  const bool toPlugin = flow == Flow::ToPlugin;
+  Pipe pipe;
+  pipe.host = Handle(CreateNamedPipeW(
+      name.c_str(),
+      (toPlugin ? PIPE_ACCESS_OUTBOUND : PIPE_ACCESS_INBOUND) | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+      PIPE_TYPE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1, toPlugin ? bytes : 0, toPlugin ? 0 : bytes, 0, nullptr));
+  if (pipe.host.get() == INVALID_HANDLE_VALUE) return std::unexpected(GetLastError());
+  pipe.plugin = Handle(CreateFileW(name.c_str(), toPlugin ? GENERIC_READ : GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0,
+                                   nullptr));
+  if (pipe.plugin.get() == INVALID_HANDLE_VALUE) return std::unexpected(GetLastError());
+  return pipe;
+}
+
+struct SourcePipe {
+  std::unique_ptr<PipeSource> host;
+  Handle plugin;
+};
+
+std::expected<SourcePipe, DWORD> makeSourcePipe(DWORD bytes) {
+  auto pipe = makeOverlappedPipe(Flow::FromPlugin, bytes);
+  if (!pipe) return std::unexpected(pipe.error());
+  Handle arrived(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+  if (arrived.get() == nullptr) return std::unexpected(GetLastError());
+  Handle end(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+  if (end.get() == nullptr) return std::unexpected(GetLastError());
+  return SourcePipe{std::make_unique<PipeSource>(std::move(pipe->host), std::move(arrived), std::move(end)),
+                    std::move(pipe->plugin)};
+}
+
+std::expected<Handle, DWORD> makeJob(std::optional<uint64_t> memoryLimitBytes) {
+  Handle job(CreateJobObjectW(nullptr, nullptr));
+  if (job.get() == nullptr) return std::unexpected(GetLastError());
+  if (memoryLimitBytes) {
+    constexpr DWORD limited = JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+    static_assert((limited & JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE) == 0,
+                  "plugin of a killed host must still let go of its device");
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+    limits.BasicLimitInformation.LimitFlags = limited;
+    limits.ProcessMemoryLimit = static_cast<SIZE_T>(*memoryLimitBytes);
+    if (!SetInformationJobObject(job.get(), JobObjectExtendedLimitInformation, &limits, sizeof limits)) {
+      return std::unexpected(GetLastError());
+    }
+  }
+  return job;
+}
 
 }
 
 struct PluginProcess::Native {
   std::string name;
+  Handle job;
   Handle process;
   DWORD pid = 0;
   std::unique_ptr<PipeSource> out;
   std::unique_ptr<PipeSink> in;
-  Handle errRead;
+  std::unique_ptr<PipeSource> err;
   std::thread errThread;
-  DoneFlag errDone;
   std::mutex exitMutex;
   std::optional<int> exitCode;
+  KillLimit killLimit;
+
+  void endReading() {
+    out->waitForNothingMore();
+    err->waitForNothingMore();
+  }
 };
 
 std::expected<std::unique_ptr<PluginProcess>, std::string> PluginProcess::start(PluginProcessOptions options) {
+  wait_guard::mayWait("PluginProcess::start");
   auto native = std::make_unique<Native>();
   native->name = options.name.empty() ? pathText(options.executable.stem()) : options.name;
-  const std::string what = "cannot start plugin " + pathText(options.executable);
+  const std::string what = std::format("cannot start plugin {}", pathText(options.executable));
   const auto affinity = cpu::hardwareThreadMask(options.placement.hardware_threads);
-  if (!affinity) return std::unexpected(what + ": " + affinity.error());
+  if (!affinity) return std::unexpected(std::format("{}: {}", what, affinity.error()));
 
-  // WHY: Pipes are created non-inheritable; only the child's ends become inheritable, for the one CreateProcess below.
-  Handle inRead, inWrite, outRead, outWrite, errRead, errWrite;
-  if (!CreatePipe(inRead.out(), inWrite.out(), nullptr, 0) ||
-      !CreatePipe(outRead.out(), outWrite.out(), nullptr, kPluginOutputPipeBytes) ||
-      !CreatePipe(errRead.out(), errWrite.out(), nullptr, 0)) {
-    return std::unexpected(what + ": CreatePipe failed: " + windowsError(GetLastError()));
-  }
+  auto in = makeOverlappedPipe(Flow::ToPlugin, kPluginInputPipeBytes);
+  if (!in) return std::unexpected(std::format("{}: CreateNamedPipe failed: {}", what, windowsError(in.error())));
+  Handle inRead = std::move(in->plugin);
+  Handle inWritten(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+  if (inWritten.get() == nullptr) return std::unexpected(std::format("{}: CreateEvent failed: {}", what,
+                                                                     windowsError(GetLastError())));
+  auto job = makeJob(options.memoryLimitBytes);
+  if (!job) return std::unexpected(std::format("{}: job object could not be made: {}", what,
+                                               windowsError(job.error())));
+  auto out = makeSourcePipe(kPluginOutputPipeBytes);
+  if (!out) return std::unexpected(std::format("{}: output pipe could not be made: {}", what, windowsError(out.error())));
+  auto err = makeSourcePipe(kPluginErrorPipeBytes);
+  if (!err) return std::unexpected(std::format("{}: error pipe could not be made: {}", what, windowsError(err.error())));
+  Handle outWrite = std::move(out->plugin);
+  Handle errWrite = std::move(err->plugin);
   for (HANDLE child : {inRead.get(), outWrite.get(), errWrite.get()}) {
     if (!SetHandleInformation(child, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT)) {
-      return std::unexpected(what + ": SetHandleInformation failed: " + windowsError(GetLastError()));
+      return std::unexpected(std::format("{}: SetHandleInformation failed: {}", what, windowsError(GetLastError())));
     }
   }
 
@@ -289,7 +407,8 @@ std::expected<std::unique_ptr<PluginProcess>, std::string> PluginProcess::start(
   std::vector<uint8_t> attributeStorage(attributeBytes);
   auto* attributes = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attributeStorage.data());
   if (!InitializeProcThreadAttributeList(attributes, 1, 0, &attributeBytes)) {
-    return std::unexpected(what + ": InitializeProcThreadAttributeList failed: " + windowsError(GetLastError()));
+    return std::unexpected(std::format("{}: InitializeProcThreadAttributeList failed: {}", what,
+                                       windowsError(GetLastError())));
   }
   struct AttributeListGuard {
     LPPROC_THREAD_ATTRIBUTE_LIST list;
@@ -297,7 +416,7 @@ std::expected<std::unique_ptr<PluginProcess>, std::string> PluginProcess::start(
   } attributeGuard{attributes};
   if (!UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherited, sizeof inherited,
                                  nullptr, nullptr)) {
-    return std::unexpected(what + ": UpdateProcThreadAttribute failed: " + windowsError(GetLastError()));
+    return std::unexpected(std::format("{}: UpdateProcThreadAttribute failed: {}", what, windowsError(GetLastError())));
   }
 
   STARTUPINFOEXW startup{};
@@ -310,102 +429,87 @@ std::expected<std::unique_ptr<PluginProcess>, std::string> PluginProcess::start(
 
   const std::wstring application = options.executable.wstring();
   std::wstring commandLine = quoted(application);
-  for (const std::string& arg : options.arguments) commandLine += L" " + quoted(widen(arg));
+  for (const std::string& arg : options.arguments) commandLine += std::format(L" {}", quoted(widen(arg)));
 
-  DWORD flags = EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT;
+  constexpr DWORD outOfReachOfCtrlCInHostsConsole = CREATE_NO_WINDOW;
+  DWORD flags = EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED |
+                outOfReachOfCtrlCInHostsConsole;
   if (options.placement.below_normal_priority) flags |= BELOW_NORMAL_PRIORITY_CLASS;
-  if (*affinity != 0) flags |= CREATE_SUSPENDED;
   PROCESS_INFORMATION info{};
   const BOOL created = CreateProcessW(application.c_str(), commandLine.data(), nullptr, nullptr, TRUE, flags, nullptr,
                                       nullptr, &startup.StartupInfo, &info);
   const DWORD createError = created ? 0 : GetLastError();
-  // WHY: The host keeps none of the child's ends: while it held one, the child's exit would not close its stdout.
   inRead.reset();
   outWrite.reset();
   errWrite.reset();
-  if (!created) return std::unexpected(what + ": " + windowsError(createError));
+  if (!created) return std::unexpected(std::format("{}: {}", what, windowsError(createError)));
   Handle process(info.hProcess);
   Handle mainThread(info.hThread);
-  if (*affinity != 0) {
-    std::optional<std::string> failure;
-    if (!SetProcessAffinityMask(process.get(), static_cast<DWORD_PTR>(*affinity))) {
-      failure = "process could not be placed on hardware threads " +
-                cpu::hardwareThreadList(options.placement.hardware_threads) + ": " + windowsError(GetLastError());
-    } else if (ResumeThread(mainThread.get()) == static_cast<DWORD>(-1)) {
-      failure = "process could not be let run: " + windowsError(GetLastError());
-    }
-    if (failure) {
-      TerminateProcess(process.get(), 1);
-      WaitForSingleObject(process.get(), 5000);
-      return std::unexpected(what + ": " + *failure);
-    }
+  std::optional<std::string> failure;
+  if (!AssignProcessToJobObject(job->get(), process.get())) {
+    failure = std::format("process could not be put into its job object: {}", windowsError(GetLastError()));
+  } else if (*affinity != 0 && !SetProcessAffinityMask(process.get(), static_cast<DWORD_PTR>(*affinity))) {
+    failure = std::format("process could not be placed on hardware threads {}: {}",
+                          cpu::hardwareThreadList(options.placement.hardware_threads), windowsError(GetLastError()));
+  } else if (ResumeThread(mainThread.get()) == static_cast<DWORD>(-1)) {
+    failure = std::format("process could not be let run: {}", windowsError(GetLastError()));
+  }
+  if (failure) {
+    TerminateProcess(process.get(), 1);
+    WaitForSingleObject(process.get(), 5000);
+    return std::unexpected(std::format("{}: {}", what, *failure));
   }
 
+  native->job = std::move(*job);
   native->process = std::move(process);
   native->pid = info.dwProcessId;
-  native->out = std::make_unique<PipeSource>(std::move(outRead));
-  native->in = std::make_unique<PipeSink>(std::move(inWrite));
-  native->errRead = std::move(errRead);
+  native->out = std::move(out->host);
+  native->in = std::make_unique<PipeSink>(std::move(in->host), std::move(inWritten));
+  native->err = std::move(err->host);
   Native* raw = native.get();
   native->errThread = std::thread([raw, prefix = native->name, sink = std::move(options.onStderrLine),
                                    placement = std::move(options.placement)] {
     placeStderrThread(placement, prefix, sink);
     StderrLines lines(prefix, sink);
     uint8_t buffer[4096];
-    for (;;) {
-      DWORD got = 0;
-      if (!ReadFile(raw->errRead.get(), buffer, sizeof buffer, &got, nullptr) || got == 0) break;
-      lines.feed(std::span<const uint8_t>(buffer, got));
+    for (auto got = raw->err->read(buffer); got && *got > 0; got = raw->err->read(buffer)) {
+      lines.feed(std::span<const uint8_t>(buffer).first(*got));
     }
     lines.finish();
-    raw->errDone.set();
   });
   return std::unique_ptr<PluginProcess>(new PluginProcess(std::move(native)));
 }
 
-PluginProcess::~PluginProcess() {
-  shutdown(kShutdownGrace);
-  if (native_->errThread.joinable()) {
-    for (int attempt = 0; !native_->errDone.waitFor(std::chrono::milliseconds(attempt == 0 ? 1000 : 50)); ++attempt) {
-      CancelSynchronousIo(native_->errThread.native_handle());
-      if (attempt > 100) break;
-    }
-    if (native_->errDone.waitFor(std::chrono::milliseconds(0))) {
-      native_->errThread.join();
-    } else {
-      native_->errThread.detach();
-      (void)native_.release();  // WHY: Leaked on purpose: the reader thread still uses the native state.
-      return;
-    }
-  }
-}
-
 std::optional<int> PluginProcess::waitForExit(std::chrono::milliseconds wait) {
-  // WHY: No lock while waiting: kill() on another thread must not wait behind a long wait here.
+  if (wait > std::chrono::milliseconds::zero() && !exitSeen()) wait_guard::mayWait("PluginProcess::waitForExit");
   const DWORD ms = static_cast<DWORD>((std::max<int64_t>)(0, (std::min<int64_t>)(wait.count(), 0x7FFFFFFE)));
   if (WaitForSingleObject(native_->process.get(), ms) != WAIT_OBJECT_0) return std::nullopt;
   std::lock_guard lock(native_->exitMutex);
-  if (!native_->exitCode) {
-    DWORD code = 0;
-    if (!GetExitCodeProcess(native_->process.get(), &code)) return std::nullopt;
-    native_->exitCode = static_cast<int>(code);
+  return lookForEnd(lock);
+}
+
+std::optional<int> PluginProcess::lookForEnd([[maybe_unused]] const std::lock_guard<std::mutex>& holding) {
+  if (native_->exitCode) return native_->exitCode;
+  DWORD code = 0;
+  if (WaitForSingleObject(native_->process.get(), 0) != WAIT_OBJECT_0 ||
+      !GetExitCodeProcess(native_->process.get(), &code)) {
+    return std::nullopt;
   }
+  TerminateJobObject(native_->job.get(), 1);
+  native_->exitCode = static_cast<int>(code);
+  native_->endReading();
   return native_->exitCode;
 }
 
-void PluginProcess::closeInput() { native_->in->close(); }
-
 void PluginProcess::kill() {
-  if (!waitForExit(std::chrono::milliseconds(0))) {
-    TerminateProcess(native_->process.get(), 1);
-    (void)waitForExit(std::chrono::milliseconds(5000));
+  {
+    std::lock_guard lock(native_->exitMutex);
+    if (lookForEnd(lock)) return;
+    TerminateJobObject(native_->job.get(), 1);
+    native_->endReading();
+    native_->killLimit.startOnce();
   }
-}
-
-void PluginProcess::shutdown(std::chrono::milliseconds grace) {
-  closeInput();
-  if (!waitForExit(grace)) kill();
-  if (waitForExit(std::chrono::milliseconds(0))) native_->out->cancelIfStuck(std::chrono::milliseconds(500));
+  (void)waitForExit(native_->killLimit.left());
 }
 
 uint64_t PluginProcess::processId() const { return native_->pid; }
@@ -414,13 +518,12 @@ uint64_t PluginProcess::processId() const { return native_->pid; }
 
 namespace {
 
-std::string posixError(const char* what, int error) { return std::string(what) + ": " + std::strerror(error); }
+std::string posixError(const char* what, int error) { return std::format("{}: {}", what, std::strerror(error)); }
 
 bool makePipe(int fds[2]) {
 #if defined(__linux__)
   return ::pipe2(fds, O_CLOEXEC) == 0;
 #else
-  // WHY: Without pipe2, a spawn on another thread between pipe() and fcntl() could inherit these ends.
   if (::pipe(fds) != 0) return false;
   ::fcntl(fds[0], F_SETFD, FD_CLOEXEC);
   ::fcntl(fds[1], F_SETFD, FD_CLOEXEC);
@@ -428,48 +531,108 @@ bool makePipe(int fds[2]) {
 #endif
 }
 
-class FdSource final : public ipc::ByteSource {
+#if defined(__linux__)
+std::expected<void, std::string> limitMemory(pid_t pid, uint64_t bytes) {
+  rlimit before{};
+  if (::prlimit(pid, RLIMIT_DATA, nullptr, &before) != 0) return std::unexpected(posixError("prlimit", errno));
+  const rlim_t most = (std::min)(static_cast<rlim_t>(bytes), before.rlim_max);
+  const rlimit limit{most, most};
+  if (::prlimit(pid, RLIMIT_DATA, &limit, nullptr) != 0) return std::unexpected(posixError("prlimit", errno));
+  return {};
+}
+#endif
+
+constexpr std::chrono::milliseconds kLookSlice{100};
+
+int pollMilliseconds(Deadline until) {
+  const auto left = std::chrono::ceil<std::chrono::milliseconds>(until - std::chrono::steady_clock::now());
+  return static_cast<int>(std::clamp(left, std::chrono::milliseconds(0), kLookSlice).count());
+}
+
+class FdReader {
  public:
-  explicit FdSource(int fd) : fd_(fd) {}
-  ~FdSource() override { ::close(fd_); }
-  std::expected<std::size_t, std::string> read(std::span<uint8_t> into) override {
+  explicit FdReader(int fd) : fd_(fd) {}
+  ~FdReader() { ::close(fd_); }
+  FdReader(const FdReader&) = delete;
+  FdReader& operator=(const FdReader&) = delete;
+
+  std::expected<std::size_t, int> read(std::span<uint8_t> into) {
     for (;;) {
-      const ssize_t got = ::read(fd_, into.data(), into.size());
-      if (got >= 0) return static_cast<std::size_t>(got);
-      if (errno != EINTR) return std::unexpected(posixError("reading plugin's stdout failed", errno));
+      const Deadline end = end_.load();
+      if (std::chrono::steady_clock::now() >= end) return std::size_t{0};
+      pollfd p{fd_, POLLIN, 0};
+      const int ready = ::poll(&p, 1, pollMilliseconds(end));
+      if (ready > 0) {
+        const ssize_t got = ::read(fd_, into.data(), into.size());
+        if (got >= 0) return static_cast<std::size_t>(got);
+      }
+      if (ready != 0 && errno != EINTR) return std::unexpected(errno);
     }
   }
+
+  void endAfter(std::chrono::milliseconds patience) { end_.store(std::chrono::steady_clock::now() + patience); }
 
  private:
   int fd_;
+  std::atomic<Deadline> end_{Deadline::max()};
 };
 
-class FdSink final : public ipc::ByteSink {
+class FdSource final : public ipc::ByteSource {
  public:
-  explicit FdSink(int fd) : fd_(fd) {}
-  ~FdSink() override { close(); }
-  std::expected<void, std::string> write(std::span<const uint8_t> bytes) override {
-    std::lock_guard lock(mutex_);
-    if (fd_ < 0) return std::unexpected(std::string("plugin's stdin is closed"));
+  explicit FdSource(int fd) : reader_(fd) {}
+  std::expected<std::size_t, std::string> read(std::span<uint8_t> into) override {
+    return reader_.read(into).transform_error(
+        [](int error) { return posixError("reading plugin's stdout failed", error); });
+  }
+  void endAfter(std::chrono::milliseconds patience) { reader_.endAfter(patience); }
+
+ private:
+  FdReader reader_;
+};
+
+class FdSink {
+ public:
+  explicit FdSink(int fd) : fd_(fd) { ::fcntl(fd_, F_SETFL, ::fcntl(fd_, F_GETFL) | O_NONBLOCK); }
+  ~FdSink() { close(); }
+  FdSink(const FdSink&) = delete;
+  FdSink& operator=(const FdSink&) = delete;
+
+  std::expected<void, WriteError> write(std::span<const uint8_t> bytes, Deadline until) {
+    std::unique_lock lock(mutex_, std::defer_lock);
+    if (!lock.try_lock_until(until)) return std::unexpected(notReadInTime(false));
     std::size_t done = 0;
     while (done < bytes.size()) {
+      if (closed_.load()) return std::unexpected(inputClosed(done));
       const ssize_t wrote = ::write(fd_, bytes.data() + done, bytes.size() - done);
-      if (wrote < 0) {
-        if (errno == EINTR) continue;
-        return std::unexpected(posixError("writing plugin's stdin failed", errno));
+      if (wrote >= 0) {
+        done += static_cast<std::size_t>(wrote);
+        continue;
       }
-      done += static_cast<std::size_t>(wrote);
+      if (errno == EINTR) continue;
+      if (errno != EAGAIN && errno != EWOULDBLOCK) {
+        return std::unexpected(WriteError{WriteFailure::Failed, posixError("writing plugin's stdin failed", errno)});
+      }
+      if (std::chrono::steady_clock::now() >= until) {
+        const bool cut = done != 0;
+        if (cut) closed_.store(true);
+        return std::unexpected(notReadInTime(cut));
+      }
+      pollfd p{fd_, POLLOUT, 0};
+      (void)::poll(&p, 1, pollMilliseconds(until));
     }
     return {};
   }
+
   void close() {
+    closed_.store(true);
     std::lock_guard lock(mutex_);
     if (fd_ >= 0) ::close(fd_);
     fd_ = -1;
   }
 
  private:
-  std::mutex mutex_;
+  std::timed_mutex mutex_;
+  std::atomic<bool> closed_{false};
   int fd_;
 };
 
@@ -480,30 +643,36 @@ struct PluginProcess::Native {
   pid_t pid = -1;
   std::unique_ptr<FdSource> out;
   std::unique_ptr<FdSink> in;
-  int errFd = -1;
-  std::atomic<bool> stopErr{false};
+  std::unique_ptr<FdReader> err;
   std::thread errThread;
-  DoneFlag errDone;
   std::mutex exitMutex;
   std::optional<int> exitCode;
+  KillLimit killLimit;
+  bool reapedElsewhere = false;
+
+  void endReading() {
+    constexpr std::chrono::milliseconds kRestIsRead{500};
+    out->endAfter(kRestIsRead);
+    err->endAfter(kRestIsRead);
+  }
 };
 
 std::expected<std::unique_ptr<PluginProcess>, std::string> PluginProcess::start(PluginProcessOptions options) {
-  // WHY: A write to a plugin that died must fail, not kill the host.
+  wait_guard::mayWait("PluginProcess::start");
   std::signal(SIGPIPE, SIG_IGN);
   auto native = std::make_unique<Native>();
   native->name = options.name.empty() ? pathText(options.executable.stem()) : options.name;
-  const std::string what = "cannot start plugin " + pathText(options.executable);
+  const std::string what = std::format("cannot start plugin {}", pathText(options.executable));
 
   int in[2], out[2], err[2];
-  if (!makePipe(in)) return std::unexpected(posixError((what + ": pipe").c_str(), errno));
+  if (!makePipe(in)) return std::unexpected(posixError(std::format("{}: pipe", what).c_str(), errno));
   if (!makePipe(out)) {
     ::close(in[0]), ::close(in[1]);
-    return std::unexpected(posixError((what + ": pipe").c_str(), errno));
+    return std::unexpected(posixError(std::format("{}: pipe", what).c_str(), errno));
   }
   if (!makePipe(err)) {
     ::close(in[0]), ::close(in[1]), ::close(out[0]), ::close(out[1]);
-    return std::unexpected(posixError((what + ": pipe").c_str(), errno));
+    return std::unexpected(posixError(std::format("{}: pipe", what).c_str(), errno));
   }
   posix_spawn_file_actions_t actions;
   posix_spawn_file_actions_init(&actions);
@@ -512,7 +681,6 @@ std::expected<std::unique_ptr<PluginProcess>, std::string> PluginProcess::start(
   posix_spawn_file_actions_adddup2(&actions, err[1], 2);
   posix_spawnattr_t attributes;
   posix_spawnattr_init(&attributes);
-  // WHY: Own process group: terminal's Ctrl+C must reach only the host, which stops the plugin by protocol.
   posix_spawnattr_setpgroup(&attributes, 0);
   posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETPGROUP);
 
@@ -546,77 +714,84 @@ std::expected<std::unique_ptr<PluginProcess>, std::string> PluginProcess::start(
   ::close(err[1]);
   if (notPlaced || spawned != 0) {
     ::close(in[1]), ::close(out[0]), ::close(err[0]);
-    return std::unexpected(notPlaced ? what + ": " + *notPlaced : posixError(what.c_str(), spawned));
+    return std::unexpected(notPlaced ? std::format("{}: {}", what, *notPlaced) : posixError(what.c_str(), spawned));
   }
   native->pid = pid;
+#if defined(__linux__)
+  if (options.memoryLimitBytes) {
+    if (auto limited = limitMemory(pid, *options.memoryLimitBytes); !limited) {
+      ::kill(pid, SIGKILL);
+      int status = 0;
+      while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+      }
+      ::close(in[1]), ::close(out[0]), ::close(err[0]);
+      return std::unexpected(std::format("{}: its memory could not be limited: {}", what, limited.error()));
+    }
+  }
+#endif
   native->out = std::make_unique<FdSource>(out[0]);
   native->in = std::make_unique<FdSink>(in[1]);
-  native->errFd = err[0];
+  native->err = std::make_unique<FdReader>(err[0]);
   Native* raw = native.get();
   native->errThread = std::thread([raw, prefix = native->name, sink = std::move(options.onStderrLine),
                                    placement = std::move(options.placement)] {
     placeStderrThread(placement, prefix, sink);
     StderrLines lines(prefix, sink);
     uint8_t buffer[4096];
-    while (!raw->stopErr.load()) {
-      pollfd p{raw->errFd, POLLIN, 0};
-      const int ready = ::poll(&p, 1, 100);
-      if (ready < 0 && errno == EINTR) continue;
-      if (ready < 0) break;
-      if (ready == 0) continue;
-      const ssize_t got = ::read(raw->errFd, buffer, sizeof buffer);
-      if (got < 0 && errno == EINTR) continue;
-      if (got <= 0) break;
-      lines.feed(std::span<const uint8_t>(buffer, static_cast<size_t>(got)));
+    for (auto got = raw->err->read(buffer); got && *got > 0; got = raw->err->read(buffer)) {
+      lines.feed(std::span<const uint8_t>(buffer).first(*got));
     }
     lines.finish();
-    raw->errDone.set();
   });
   return std::unique_ptr<PluginProcess>(new PluginProcess(std::move(native)));
 }
 
-PluginProcess::~PluginProcess() {
-  shutdown(kShutdownGrace);
-  if (native_->errThread.joinable()) {
-    if (!native_->errDone.waitFor(std::chrono::milliseconds(1000))) native_->stopErr.store(true);
-    native_->errThread.join();
+namespace {
+
+void killGroupOfUnreapedLeader(pid_t leader) { ::kill(-leader, SIGKILL); }
+
+}
+
+std::optional<int> PluginProcess::lookForEnd([[maybe_unused]] const std::lock_guard<std::mutex>& holding) {
+  if (native_->exitCode) return native_->exitCode;
+  siginfo_t ended{};
+  if (::waitid(P_PID, static_cast<id_t>(native_->pid), &ended, WEXITED | WNOHANG | WNOWAIT) != 0) {
+    native_->reapedElsewhere = native_->reapedElsewhere || errno == ECHILD;
+    return std::nullopt;
   }
-  if (native_->errFd >= 0) ::close(native_->errFd);
+  if (ended.si_pid != native_->pid) return std::nullopt;
+  killGroupOfUnreapedLeader(native_->pid);
+  int status = 0;
+  if (::waitpid(native_->pid, &status, 0) != native_->pid) return std::nullopt;
+  native_->exitCode = WIFEXITED(status) ? WEXITSTATUS(status) : kSignalExitBase + (WIFSIGNALED(status) ? WTERMSIG(status) : 0);
+  native_->endReading();
+  return native_->exitCode;
 }
 
 std::optional<int> PluginProcess::waitForExit(std::chrono::milliseconds wait) {
+  if (wait > std::chrono::milliseconds::zero() && !exitSeen()) wait_guard::mayWait("PluginProcess::waitForExit");
   const auto deadline = std::chrono::steady_clock::now() + wait;
   for (;;) {
     {
-      // WHY: Lock held for one non-blocking waitpid() at a time: the child must be reaped exactly once.
       std::lock_guard lock(native_->exitMutex);
-      if (native_->exitCode) return native_->exitCode;
-      int status = 0;
-      const pid_t done = ::waitpid(native_->pid, &status, WNOHANG);
-      if (done == native_->pid) {
-        native_->exitCode =
-            WIFEXITED(status) ? WEXITSTATUS(status) : 128 + (WIFSIGNALED(status) ? WTERMSIG(status) : 0);
-        return native_->exitCode;
-      }
-      if (done < 0 && errno != EINTR) return std::nullopt;
+      const auto code = lookForEnd(lock);
+      if (code || native_->reapedElsewhere) return code;
     }
     if (std::chrono::steady_clock::now() >= deadline) return std::nullopt;
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
   }
 }
 
-void PluginProcess::closeInput() { native_->in->close(); }
-
 void PluginProcess::kill() {
-  if (!waitForExit(std::chrono::milliseconds(0))) {
+  {
+    std::lock_guard lock(native_->exitMutex);
+    if (lookForEnd(lock)) return;
+    native_->endReading();
+    if (native_->reapedElsewhere) return;
     ::kill(native_->pid, SIGKILL);
-    (void)waitForExit(std::chrono::milliseconds(5000));
+    native_->killLimit.startOnce();
   }
-}
-
-void PluginProcess::shutdown(std::chrono::milliseconds grace) {
-  closeInput();
-  if (!waitForExit(grace)) kill();
+  (void)waitForExit(native_->killLimit.left());
 }
 
 uint64_t PluginProcess::processId() const { return static_cast<uint64_t>(native_->pid); }
@@ -625,9 +800,31 @@ uint64_t PluginProcess::processId() const { return static_cast<uint64_t>(native_
 
 PluginProcess::PluginProcess(std::unique_ptr<Native> native) : native_(std::move(native)) {}
 
+PluginProcess::~PluginProcess() {
+  shutdown(kShutdownGrace);
+  native_->errThread.join();
+}
+
+void PluginProcess::closeInput() { native_->in->close(); }
+
+bool PluginProcess::shutdown(std::chrono::milliseconds grace) {
+  if (!exitSeen()) wait_guard::mayWait("PluginProcess::shutdown");
+  closeInput();
+  const bool ended = !waitForExit(native_->killLimit.started() ? std::chrono::milliseconds(0) : grace);
+  if (ended) kill();
+  return ended;
+}
+
+bool PluginProcess::exitSeen() const {
+  std::lock_guard lock(native_->exitMutex);
+  return native_->exitCode.has_value();
+}
+
 const std::string& PluginProcess::name() const { return native_->name; }
 ipc::ByteSource& PluginProcess::fromPlugin() { return *native_->out; }
-ipc::ByteSink& PluginProcess::toPlugin() { return *native_->in; }
+std::expected<void, WriteError> PluginProcess::write(std::span<const uint8_t> bytes, Deadline until) {
+  return native_->in->write(bytes, until);
+}
 
 std::vector<std::filesystem::path> listPluginExecutables(const std::filesystem::path& directory) {
   std::vector<std::filesystem::path> found;

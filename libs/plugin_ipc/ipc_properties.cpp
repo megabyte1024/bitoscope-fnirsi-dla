@@ -4,6 +4,7 @@
 
 #include "ipc_properties.h"
 
+#include <format>
 #include <string>
 #include <utility>
 
@@ -29,7 +30,6 @@ void build(w::Bound::Builder out, const Bound& in) {
   if (const auto* value = std::get_if<int64_t>(&in)) {
     out.setValue(*value);
   } else {
-    // WHY: An UnknownMember decoded from a newer peer cannot be written back: it stays none.
     out.setNone();
   }
 }
@@ -102,7 +102,7 @@ std::optional<DecodeError> read(w::EnumerationSpec::Reader in, const std::string
   for (w::EnumItem::Reader item : in.getItems()) {
     switch (item.which()) {
       case w::EnumItem::NONE:
-        return missing(named(id) + "'s enumeration item " + std::to_string(index) + " holds nothing");
+        return missing(std::format("{}'s enumeration item {} holds nothing", named(id), index));
       case w::EnumItem::NAME:
         out.items.emplace_back(ipc::detail::toString(item.getName()));
         break;
@@ -129,7 +129,7 @@ std::optional<DecodeError> read(w::Property::Reader in, Property& out) {
   auto type = in.getType();
   switch (type.which()) {
     case w::Property::Type::NONE:
-      return missing(named(out.id) + " has no type (its union is `none`)");
+      return missing(std::format("{} has no type (its union is `none`)", named(out.id)));
     case w::Property::Type::INTEGER: {
       auto spec = type.getInteger();
       out.type = IntegerSpec{read(spec.getMin()), read(spec.getMax()), spec.getDefaultValue()};
@@ -214,7 +214,7 @@ std::optional<DecodeError> read(w::SetProperties::Reader in, SetProperties& out)
     v.id = ipc::detail::toString(value.getId());
     switch (value.which()) {
       case w::PropertyValue::NONE:
-        return missing("value for " + named(v.id) + " holds nothing (its union is `none`)");
+        return missing(std::format("value for {} holds nothing (its union is `none`)", named(v.id)));
       case w::PropertyValue::INTEGER:
         v.value = value.getInteger();
         break;

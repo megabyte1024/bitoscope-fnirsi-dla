@@ -18,6 +18,7 @@
 namespace bitoscope::ipc::siggen {
 
 inline constexpr std::string_view kFacetName = "siggen";
+inline constexpr uint32_t kFacetMajor = 1;
 
 struct SignalGeneratorInfo {
   uint32_t numChannels = 0;
@@ -60,22 +61,12 @@ struct SquareWaveParams {
   bool operator==(const SquareWaveParams&) const = default;
 };
 
-struct SineWaveParams {
-  uint64_t frequencyMilliHz = 0;
-  uint64_t amplitudeMicrovolts = 0;
-  int64_t offsetMicrovolts = 0;
-  uint32_t phaseMilliDegrees = 0;
-  bool operator==(const SineWaveParams&) const = default;
-};
-
 std::expected<Bytes, std::string> encodeInfo(const SignalGeneratorInfo& info);
 std::expected<Bytes, std::string> encodeCommand(const SignalGeneratorCommand& command);
 std::expected<Bytes, std::string> encodeSquare(const SquareWaveParams& params);
-std::expected<Bytes, std::string> encodeSine(const SineWaveParams& params);
 
 std::expected<SignalGeneratorInfo, DecodeError> decodeInfo(std::span<const uint8_t> bytes);
 std::expected<SignalGeneratorCommand, DecodeError> decodeCommand(std::span<const uint8_t> bytes);
 std::expected<SquareWaveParams, DecodeError> decodeSquare(std::span<const uint8_t> bytes);
-std::expected<SineWaveParams, DecodeError> decodeSine(std::span<const uint8_t> bytes);
 
 }

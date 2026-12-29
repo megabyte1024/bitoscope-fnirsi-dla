@@ -4,6 +4,8 @@
 
 #include "usb_watch.h"
 
+#include <format>
+
 #include "frame_output.h"
 
 #if defined(_WIN32)
@@ -15,7 +17,6 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
-// WHY: windows.h first: cfgmgr32.h and the GUID headers need its types.
 #include <cfgmgr32.h>
 #include <initguid.h>
 #include <usbiodef.h>
@@ -45,23 +46,25 @@ class WindowsUsbChangeSource final : public DeviceChangeSource {
     const CONFIGRET result = CM_Register_Notification(&filter, this, &WindowsUsbChangeSource::callback, &handle_);
     if (result != CR_SUCCESS) {
       handle_ = nullptr;
-      return std::unexpected("Windows refused USB device notifications (CM_Register_Notification returned " +
-                             std::to_string(result) + ")");
+      return std::unexpected(std::format("Windows refused USB device notifications (CM_Register_Notification returned "
+                                         "{})", result));
     }
     return {};
   }
 
   void stop() override {
-    // WHY: CM_Unregister_Notification waits for a running callback, so it must never be called from one (deadlock).
-    if (handle_ != nullptr) {
-      CM_Unregister_Notification(handle_);
-      handle_ = nullptr;
-    }
+    unregisterAndWaitForCallbackThatLocksMutex();
     std::lock_guard lock(mutex_);
     changed_ = nullptr;
   }
 
  private:
+  void unregisterAndWaitForCallbackThatLocksMutex() {
+    if (handle_ == nullptr) return;
+    CM_Unregister_Notification(handle_);
+    handle_ = nullptr;
+  }
+
   static DWORD CALLBACK callback(HCMNOTIFICATION, PVOID context, CM_NOTIFY_ACTION action,
                                  PCM_NOTIFY_EVENT_DATA data, DWORD) {
     if (action != CM_NOTIFY_ACTION_DEVICEINTERFACEARRIVAL && action != CM_NOTIFY_ACTION_DEVICEINTERFACEREMOVAL) {
@@ -79,9 +82,9 @@ class WindowsUsbChangeSource final : public DeviceChangeSource {
     }
     std::string narrow;
     for (const wchar_t c : link) narrow += (c > 0 && c < 128) ? static_cast<char>(c) : '?';
-    logLine(ipc::LogLevel::debug, std::string("USB device ") +
-                                      (action == CM_NOTIFY_ACTION_DEVICEINTERFACEARRIVAL ? "arrived: " : "removed: ") +
-                                      narrow + (matches ? " (watched)" : " (not watched)"));
+    logLine(ipc::LogLevel::debug, std::format(
+        "USB device {}{}{}", action == CM_NOTIFY_ACTION_DEVICEINTERFACEARRIVAL ? "arrived: " : "removed: ", narrow,
+        matches ? " (watched)" : " (not watched)"));
     if (changed) changed();
     return ERROR_SUCCESS;
   }
@@ -101,8 +104,6 @@ std::unique_ptr<DeviceChangeSource> makeSystemDeviceChangeSource() {
 }
 
 #elif defined(__linux__)
-
-// WHY: Read the kernel's own uevent broadcast (multicast group 1), not udev's monitor socket: needs no libudev.
 
 #include <fcntl.h>
 #include <sys/socket.h>
@@ -133,20 +134,20 @@ class LinuxUsbChangeSource final : public DeviceChangeSource {
     failed_ = std::move(failed);
     socket_fd_ = ::socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_KOBJECT_UEVENT);
     if (socket_fd_ < 0) {
-      return std::unexpected(std::string("could not open NETLINK_KOBJECT_UEVENT socket: ") + std::strerror(errno));
+      return std::unexpected(std::format("could not open NETLINK_KOBJECT_UEVENT socket: {}", std::strerror(errno)));
     }
     sockaddr_nl addr{};
     addr.nl_family = AF_NETLINK;
     addr.nl_groups = 1;
     addr.nl_pid = 0;
     if (::bind(socket_fd_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) {
-      const std::string message = std::string("could not bind uevent socket: ") + std::strerror(errno);
+      const std::string message = std::format("could not bind uevent socket: {}", std::strerror(errno));
       ::close(socket_fd_);
       socket_fd_ = -1;
       return std::unexpected(message);
     }
     if (::pipe2(stop_pipe_, O_CLOEXEC) != 0) {
-      const std::string message = std::string("could not create stop pipe: ") + std::strerror(errno);
+      const std::string message = std::format("could not create stop pipe: {}", std::strerror(errno));
       ::close(socket_fd_);
       socket_fd_ = -1;
       return std::unexpected(message);
@@ -175,7 +176,6 @@ class LinuxUsbChangeSource final : public DeviceChangeSource {
   }
 
  private:
-  // WHY: `changed` and `failed` are taken under the lock each time, as stop() clears them.
   void run() {
     readUevents(
         socket_fd_, stop_pipe_[0], ids_,
@@ -197,7 +197,7 @@ class LinuxUsbChangeSource final : public DeviceChangeSource {
         });
   }
 
-  std::vector<UsbId> ids_;  // WHY: set once in start(), read only by run(): safe without a lock
+  std::vector<UsbId> ids_;
   std::mutex mutex_;
   std::function<void()> changed_;
   std::function<void(std::string_view why)> failed_;

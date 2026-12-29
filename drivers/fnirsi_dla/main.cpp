@@ -12,8 +12,8 @@
 
 int main(int argc, char** argv) {
   fnirsi::wch::useWchDriverWhereBound();
-  const std::unique_ptr<fnirsi::DlaUsb> usb =
-      fnirsi::makeDlaUsb(fnirsi::drivesOneDevice(std::span<const char* const>(argv, static_cast<size_t>(argc))));
+  const std::unique_ptr<fnirsi::DlaUsb> usb = fnirsi::makeDlaUsb(
+      &fnirsi::dlaOnUsb, fnirsi::drivesOneDevice(std::span<const char* const>(argv, static_cast<size_t>(argc))));
   fnirsi::DlaDriver dla(*usb);
   bitoscope::plugin::Driver driver(dla.description());
   return driver.run(argc, argv);

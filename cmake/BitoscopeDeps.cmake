@@ -1,14 +1,8 @@
 # SPDX-License-Identifier: MIT
 
-# WHY: Each configuration of a build folder needs its own deps: MSVC cannot link Debug against Release.
-
 set(_bitoscope_deps_dir_help
     "Install prefix of the third-party libraries built by third_party/CMakeLists.txt (the deps build)")
 set(BITOSCOPE_DEPS_DIR "${CMAKE_SOURCE_DIR}/deps" CACHE PATH "${_bitoscope_deps_dir_help}")
-# WHY: An empty value is reset: a build dir configured before deps/ existed cached it empty, and CACHE never overwrites.
-if(NOT BITOSCOPE_DEPS_DIR)
-  set(BITOSCOPE_DEPS_DIR "${CMAKE_SOURCE_DIR}/deps" CACHE PATH "${_bitoscope_deps_dir_help}" FORCE)
-endif()
 
 set(_bitoscope_deps_howto
   "Build third-party libraries once, then configure again:\n"
@@ -61,7 +55,6 @@ function(bitoscope_check_deps_commits source_root)
 endfunction()
 bitoscope_check_deps_commits("${CMAKE_SOURCE_DIR}/third_party" capnproto)
 
-# WHY: Map RelWithDebInfo and MinSizeRel to Release: otherwise CMake may pick Debug libraries.
 set(CMAKE_MAP_IMPORTED_CONFIG_RELWITHDEBINFO Release)
 set(CMAKE_MAP_IMPORTED_CONFIG_MINSIZEREL Release)
 
@@ -82,7 +75,6 @@ else()
   set(_needed RELEASE)
 endif()
 
-# WHY: A macro, not a function: a package's config file sets variables (CMAKE_MODULE_PATH) its caller needs.
 macro(bitoscope_require_deps)
   cmake_parse_arguments(_bitoscope_require "" "" "PACKAGES;SUBMODULES;TARGETS" ${ARGN})
 

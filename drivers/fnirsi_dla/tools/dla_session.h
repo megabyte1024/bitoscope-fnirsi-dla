@@ -14,10 +14,10 @@
 #include <string>
 #include <string_view>
 
+#include "device_link.h"
+#include "driver_device.h"
 #include "ipc_properties.h"
 #include "la_pipe_client.h"
-#include "pipe_driver_host.h"
-#include "driver_device.h"
 #include "siggen_pipe_client.h"
 
 namespace fnirsi::tools {
@@ -48,14 +48,12 @@ class DlaSession {
   std::expected<void, std::string> setProperties(std::string_view facet,
                                                  std::span<const bitoscope::ipc::props::PropertyValue> values);
 
-  std::optional<std::string> closedReason() const;
-
  private:
   DlaSession() = default;
 
   std::shared_ptr<std::atomic<bool>> closing_ = std::make_shared<std::atomic<bool>>(false);
-  std::unique_ptr<bitoscope::host::PipeDriverHost> host_;
   bitoscope::host::pipe::DriverDevice device_;
+  std::shared_ptr<bitoscope::host::DeviceLink> link_;
   std::optional<bitoscope::host::pipe::LaAcquisitionClient> la_;
   std::optional<bitoscope::host::pipe::SiggenClient> siggen_;
 };

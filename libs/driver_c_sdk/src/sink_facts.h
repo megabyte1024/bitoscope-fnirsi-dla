@@ -5,6 +5,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <span>
 
 #include "bitoscope_driver.h"
@@ -24,6 +25,7 @@ struct SinkStreamFacts {
   uint64_t unitBytes = 0;
   uint64_t unitSamples = 0;
   uint64_t chunkSamples = 0;
+  std::optional<uint64_t> samplesToLimit;
   const DeviceByteCompactor* compactor = nullptr;
 };
 

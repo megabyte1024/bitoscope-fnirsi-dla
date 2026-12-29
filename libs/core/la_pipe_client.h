@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <expected>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -13,6 +14,7 @@
 
 #include "facet_client.h"
 #include "ipc_la_acquisition.h"
+#include "rate_ceiling.h"
 
 namespace bitoscope::host::pipe {
 
@@ -25,8 +27,11 @@ struct LaCapabilities {
   std::vector<uint64_t> rate_ceilings_milli_hz;
   uint64_t default_sample_rate_milli_hz = 0;
   std::vector<ipc::la::ChannelPreset> channel_presets;
+  std::vector<ipc::la::RateGroup> rate_groups;
 
   bool supportsSampleRate(uint64_t milli_hz) const;
+  std::optional<ipc::la::RateCeiling> rateCeiling(uint32_t channel_mask) const;
+  bool allowsRate(uint32_t channel_mask, uint64_t milli_hz) const;
 };
 
 struct CaptureRequest {
@@ -37,6 +42,8 @@ struct CaptureRequest {
   uint64_t capture_id = 0;
   std::string bulk_ring_name{};
 };
+
+std::string ratesText(std::vector<uint64_t> milli_hz);
 
 class LaAcquisitionClient {
  public:

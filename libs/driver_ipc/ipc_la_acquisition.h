@@ -18,12 +18,19 @@
 namespace bitoscope::ipc::la {
 
 inline constexpr std::string_view kFacetName = "la.acquisition";
+inline constexpr uint32_t kFacetMajor = 1;
 
 struct ChannelPreset {
   uint32_t channel = 0;
   std::string name;
   std::string colorId;
   bool operator==(const ChannelPreset&) const = default;
+};
+
+struct RateGroup {
+  uint32_t channelMask = 0;
+  uint64_t rateCeilingMilliHz = 0;
+  bool operator==(const RateGroup&) const = default;
 };
 
 struct LaAcquisitionInfo {
@@ -33,6 +40,7 @@ struct LaAcquisitionInfo {
   std::vector<uint64_t> rateCeilingsMilliHz{};
   uint64_t defaultSampleRateMilliHz = 0;
   std::vector<ChannelPreset> channelPresets{};
+  std::vector<RateGroup> rateGroups{};
   bool operator==(const LaAcquisitionInfo&) const = default;
 };
 

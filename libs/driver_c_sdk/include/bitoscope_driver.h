@@ -2,7 +2,6 @@
  * SPDX-License-Identifier: MIT
  */
 
-// WHY: Use a sink from ONE thread at a time, the capture thread or one it joins; bitoscope_stopping() from any.
 #ifndef BITOSCOPE_DRIVER_H
 #define BITOSCOPE_DRIVER_H
 
@@ -35,7 +34,17 @@ int bitoscope_set_serial_number(bitoscope_device* device, const char* serial_num
 /* IMPLEMENT: What an open function reports while it works (bitoscope_report_progress()). */
 #define BITOSCOPE_PROGRESS_OTHER 0              /* IMPLEMENT: say what in the detail */
 #define BITOSCOPE_PROGRESS_FIRMWARE_LOADING 1   /* IMPLEMENT: the device's firmware is being loaded */
-#define BITOSCOPE_PROGRESS_WAITING_FOR_DEVICE 2 /* IMPLEMENT: waiting for the device to enumerate again */
+#define BITOSCOPE_PROGRESS_WAITING_FOR_DEVICE 2 /* IMPLEMENT: the device left USB and will enumerate again */
+
+/* IMPLEMENT: Each function the SDK calls on its main thread for a device in use returns within this many ms:
+ * prepare, apply_properties, apply_during_capture, a generator's start, stop and configure, and command. The host
+ * waits no longer for the answer and ends a driver that gives none. Work that takes longer belongs on a thread of
+ * yours: answer at once and tell the outcome with an event. */
+#define BITOSCOPE_ANSWER_LIMIT_MS 5000
+
+/* IMPLEMENT: Your driver has listed its devices, or has identified and opened the one it was started for, within
+ * this many ms; the host ends a driver that takes longer. Each progress report of open starts the limit anew. */
+#define BITOSCOPE_START_LIMIT_MS 30000
 
 typedef struct bitoscope_progress bitoscope_progress;
 typedef struct bitoscope_found_devices bitoscope_found_devices;
@@ -103,7 +112,10 @@ typedef int (*bitoscope_enumerate_fn)(void* user, const bitoscope_connection* co
  * briefly to ask it.
  * When it cannot, it returns BITOSCOPE_BUSY, BITOSCOPE_NO_PERMISSION, BITOSCOPE_FIRMWARE_LOADING or
  * BITOSCOPE_NOT_SUPPORTED, or another value with its text given by bitoscope_reply_message(reply, ...); what it
- * described is then dropped. The SDK calls it each time the device appears, and before every session. */
+ * described is then dropped. The SDK calls it each time the device appears, and before every session. It may take its
+ * time over a device that does not answer, within BITOSCOPE_START_LIMIT_MS: each device is asked on a thread of its
+ * own, so several calls run at once, never two for one appearance of a device. Guard what these calls share with a
+ * lock. */
 typedef int (*bitoscope_identify_fn)(void* user, const bitoscope_found_device* found, bitoscope_device* device,
                                      bitoscope_reply* reply);
 
@@ -112,7 +124,11 @@ typedef int (*bitoscope_identify_fn)(void* user, const bitoscope_found_device* f
  * identify's. `*session` starts as your driver's `user`: set it to what the functions of the device's facets
  * (capture, prepare, apply_during_capture, the generator's) get as their first argument, and close frees. Returns
  * BITOSCOPE_OK, or a value as identify does. While it works it may report progress with
- * bitoscope_report_progress(progress, ...) (valid during the call): the host shows each report and waits on.
+ * bitoscope_report_progress(progress, ...) (valid during the call): the host shows each report and waits on, for
+ * BITOSCOPE_START_LIMIT_MS from the last one.
+ * A device that leaves USB while it is opened and comes back (your function restarts it, say) needs a report of
+ * BITOSCOPE_PROGRESS_WAITING_FOR_DEVICE each time, before it is back: without it the program takes the device for one
+ * that was pulled out and plugged in again, and opens it once more, each time.
  * NULL: those functions get your driver's `user`, and your capture opens the device. */
 typedef int (*bitoscope_open_fn)(void* user, const bitoscope_found_device* found, bitoscope_device* device,
                                  bitoscope_progress* progress, void** session, bitoscope_reply* reply);
@@ -184,20 +200,26 @@ typedef struct bitoscope_sink bitoscope_sink;
  *                            bits and bytes after them are not read.
  *   BITOSCOPE_CHANNEL_MAJOR  rounds of 8 samples; in each, one byte for each channel your bytes carry, in mask
  *                            order, holding 8 consecutive samples of that channel, the first in bit 0; bytes
- *                            after them are not read. */
+ *                            after them are not read.
+ *   BITOSCOPE_PACKED_SAMPLES 4 channels, two samples in one byte, the earlier one in bits 0 to 3; in each, the
+ *                            channels your bytes carry in mask order, the lowest first. 8 samples are a round of 4
+ *                            bytes.
+ * A write takes whole rounds: the samples after its last one in the same round are not read, and the next write
+ * begins a new round. */
 #define BITOSCOPE_SAMPLE_MAJOR 0
 #define BITOSCOPE_CHANNEL_MAJOR 1
+#define BITOSCOPE_PACKED_SAMPLES 2
 
 /* IMPLEMENT: The bytes your device sends: write them as they come, and the SDK keeps the capture's channels, in
  * mask order (the lowest captured channel becomes channel 0). Start from all zeros: sample-major, every channel,
  * as few bytes as they take. */
 typedef struct bitoscope_device_bytes {
-  int layout; /* IMPLEMENT: BITOSCOPE_SAMPLE_MAJOR or BITOSCOPE_CHANNEL_MAJOR */
+  int layout; /* IMPLEMENT: BITOSCOPE_SAMPLE_MAJOR, BITOSCOPE_CHANNEL_MAJOR or BITOSCOPE_PACKED_SAMPLES */
   /* IMPLEMENT: The channels the bytes carry: those of the capture's channel_mask and any others. 0: every channel
    * of your logic analyzer. */
   uint32_t channel_mask;
   /* IMPLEMENT: Bytes from one sample to the next (sample-major) or from one round to the next (channel-major).
-   * 0: as few as the channels take, (n + 7) / 8 a sample or n a round for n channels. */
+   * 0: as few as the channels take, (n + 7) / 8 a sample or n a round for n channels. Packed samples have no gap: 0. */
   uint32_t stride_bytes;
 } bitoscope_device_bytes;
 
@@ -259,7 +281,7 @@ typedef struct bitoscope_property_value {
 
 /* IMPLEMENT: What the host asked for. The SDK has checked it against your bitoscope_logic_analyzer: the mask
  * has no channel above your logic analyzer's num_channels - 1, the rate is one you listed, and it is not
- * above your rate ceiling for this many channels. */
+ * above your rate ceiling for this many channels or for these channels. */
 typedef struct bitoscope_capture {
   uint64_t sample_rate_milli_hz; /* IMPLEMENT: 1 MHz is 1000000000 */
   uint32_t channel_mask;         /* IMPLEMENT: bit c set: channel c is captured */
@@ -284,22 +306,24 @@ uint32_t bitoscope_property_enum_index(const bitoscope_capture* capture, const c
  * that is the only way to fail a capture. Returning before a write answered BITOSCOPE_CAPTURE_OVER fails the
  * capture too, and the SDK says so. Before its first write it may describe this capture's bytes with
  * bitoscope_set_device_bytes(), when only the device's first data tells them. Runs on a capture thread of the
- * SDK's, one capture at a time. `session` is what open gave. */
+ * SDK's, one capture at a time. Use `sink` from one thread at a time, this one or one that this function joins; only
+ * bitoscope_stopping() may be asked from any thread. `session` is what open gave. */
 typedef void (*bitoscope_capture_fn)(void* session, const bitoscope_capture* capture, bitoscope_sink* sink);
 
-/* IMPLEMENT: Optional: prepares a START before the capture begins, on the SDK's main thread, after the SDK's own
- * checks of the mask, the rate and the ring. BITOSCOPE_OK starts the capture; anything else refuses the
- * START - the capture function is not called - with the reason you give with
- * bitoscope_reply_message(reply, ...). Here bitoscope_set_device_bytes() may describe this capture's bytes in
+/* IMPLEMENT: Optional: prepares a START before the capture begins, on the SDK's main thread, within
+ * BITOSCOPE_ANSWER_LIMIT_MS, after the SDK's own checks of the mask, the rate and the ring. BITOSCOPE_OK starts
+ * the capture; anything else refuses the START - the capture function is not called - with the reason you give
+ * with bitoscope_reply_message(reply, ...). Here bitoscope_set_device_bytes() may describe this capture's bytes in
  * place of your analyzer's device_bytes; bitoscope_max_chunk_samples(), bitoscope_sample_bytes() and
  * bitoscope_ring_fill() work too. Writing samples does not: that is the capture function's. After it the
- * SDK refuses a START whose ring slot cannot hold one sample, or one round in BITOSCOPE_CHANNEL_MAJOR, of
- * the captured channels. */
+ * SDK refuses a START whose ring slot cannot hold one sample of the captured channels, or one round where the
+ * layout has rounds. */
 typedef int (*bitoscope_prepare_fn)(void* session, const bitoscope_capture* capture, bitoscope_sink* sink,
                                     bitoscope_reply* reply);
 
 /* IMPLEMENT: Optional: values the host set (setProperties) for a signal generator's or a custom facet's
- * properties, on the SDK's main thread, for every request the SDK accepted: they take effect at once. The SDK
+ * properties, on the SDK's main thread, within BITOSCOPE_ANSWER_LIMIT_MS, for every request the SDK accepted: they
+ * take effect at once. The SDK
  * has checked every value against the facet's properties already - its type, its limits, an enumeration's
  * items, and "cannot change during a capture" - and takes a request whole or not at all. `capturing` is 1
  * while this device's logic analyzer captures (from an accepted START to the STOP after it). BITOSCOPE_OK:
@@ -310,8 +334,8 @@ typedef int (*bitoscope_apply_properties_fn)(void* session, const bitoscope_prop
                                              size_t num_values, int capturing, bitoscope_reply* reply);
 
 /* IMPLEMENT: Optional: values the host set for a logic analyzer's properties WHILE it captures, on the SDK's main
- * thread, only for properties that may change during a capture: they take effect at once. Checked and taken
- * as by an apply function (bitoscope_apply_properties_fn). Between captures the SDK takes the values itself,
+ * thread, within BITOSCOPE_ANSWER_LIMIT_MS, only for properties that may change during a capture: they take effect
+ * at once. Checked and taken as by an apply function (bitoscope_apply_properties_fn). Between captures the SDK takes the values itself,
  * and they reach you at the next START, in bitoscope_capture's properties. */
 typedef int (*bitoscope_apply_during_capture_fn)(void* session, const bitoscope_property_value* values,
                                                  size_t num_values, bitoscope_reply* reply);
@@ -322,6 +346,12 @@ typedef struct bitoscope_channel_preset {
   const char* name;     /* IMPLEMENT: NULL or "": none */
   const char* color_id; /* IMPLEMENT: one of the host's 32 channel colours, "color-1" to "color-32"; NULL or "": none */
 } bitoscope_channel_preset;
+
+/* IMPLEMENT: A group of channels and the highest rate of a capture that stays within it. Passed as arrays. */
+typedef struct bitoscope_rate_group {
+  uint32_t channel_mask;          /* IMPLEMENT: bit c set: channel c is in the group */
+  uint64_t rate_ceiling_milli_hz; /* IMPLEMENT: at least your lowest listed rate */
+} bitoscope_rate_group;
 
 /* IMPLEMENT: Fill this in (start from all zeros) and pass it to bitoscope_add_logic_analyzer(). The SDK copies
  * it, so it can live on the stack. */
@@ -357,13 +387,20 @@ typedef struct bitoscope_logic_analyzer {
    * from the stream's start. 0: none, and while bitoscope_stream_usb() streams 3 transfer periods, at least 1 s;
    * BITOSCOPE_NO_SILENCE_LIMIT: never. */
   uint32_t silence_limit_ms;
+  /* IMPLEMENT: For a device whose highest rate depends on WHICH channels are captured, not only on how many, such as
+   * 1.4 GHz on channels 0 to 3, 800 MHz on 0 to 7 and 200 MHz on 0 to 31. The ceiling of a capture is the highest one
+   * among the groups that hold all its channels; with rate_ceilings_milli_hz too, the lower of both counts. A START
+   * above it is refused before your prepare function. One group holds every channel, and no two hold the same
+   * channels. NULL and 0: it does not matter which channels are captured. */
+  const bitoscope_rate_group* rate_groups;
+  size_t num_rate_groups;
 } bitoscope_logic_analyzer;
 
 /* IMPLEMENT: A silence_limit_ms that is never reached. */
 #define BITOSCOPE_NO_SILENCE_LIMIT 0xFFFFFFFFu
 
 /* IMPLEMENT: Your capture function returns within this many ms of STOP. When it does not, the SDK answers STOP as
- * failed and refuses every START until it returns. */
+ * failed and refuses every START until it returns; when the host has gone, the SDK ends your program after it. */
 #define BITOSCOPE_STOP_LIMIT_MS 4500
 
 #define bitoscope_add_logic_analyzer(device, analyzer, reply) \
@@ -416,11 +453,12 @@ int bitoscope_read_square_wave(const bitoscope_waveform* waveform, bitoscope_squ
 
 /* IMPLEMENT: Start: turns the outputs in `channel_mask` on with `waveform` (an empty name: what configure set).
  * Configure: sets their waveform without turning them on. BITOSCOPE_OK: done; anything else: failed.
- * Either way bitoscope_reply_message(reply, ...) gives the host a message: what was done, or why not. */
+ * Either way bitoscope_reply_message(reply, ...) gives the host a message: what was done, or why not. It returns
+ * within BITOSCOPE_ANSWER_LIMIT_MS. */
 typedef int (*bitoscope_generator_output_fn)(void* session, uint32_t channel_mask,
                                              const bitoscope_waveform* waveform, bitoscope_reply* reply);
 
-/* IMPLEMENT: Stop: turns the outputs in `channel_mask` off. The status and the reply are as above. */
+/* IMPLEMENT: Stop: turns the outputs in `channel_mask` off. The status, the reply and the limit are as above. */
 typedef int (*bitoscope_generator_stop_fn)(void* session, uint32_t channel_mask, bitoscope_reply* reply);
 
 /* IMPLEMENT: Fill this in (start from all zeros) and pass it to bitoscope_add_signal_generator(). The SDK copies
@@ -446,7 +484,8 @@ typedef struct bitoscope_signal_generator {
 
 /* IMPLEMENT: Handles one command to your facet: `payload` is the command as the host sent it (your facet's own
  * format). Return BITOSCOPE_OK (done), BITOSCOPE_UNKNOWN_COMMAND (the host gets a refusal), or
- * anything else (failed). Add a message or a payload to the answer with bitoscope_reply_*(). */
+ * anything else (failed), within BITOSCOPE_ANSWER_LIMIT_MS. Add a message or a payload to the answer with
+ * bitoscope_reply_*(). */
 typedef int (*bitoscope_command_fn)(void* session, const void* payload, size_t payload_size,
                                     bitoscope_reply* reply);
 

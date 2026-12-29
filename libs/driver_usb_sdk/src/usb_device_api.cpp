@@ -4,9 +4,12 @@
 
 #include "usb_device_api.h"
 
+#include <algorithm>
 #include <array>
 #include <cstdio>
+#include <cstring>
 #include <exception>
+#include <format>
 #include <limits>
 #include <mutex>
 #include <new>
@@ -25,6 +28,8 @@
 namespace bitoscope::plugin_c_sdk {
 
 namespace {
+
+constexpr size_t kUsbPlaceHeaderBytes = 7;
 
 std::mutex& systemsMutex() {
   static std::mutex mutex;
@@ -69,6 +74,8 @@ int statusOf(UsbCallKind kind) {
       return BITOSCOPE_OK;
     case UsbCallKind::timeout:
       return BITOSCOPE_USB_TIMEOUT;
+    case UsbCallKind::halted:
+      return BITOSCOPE_USB_HALTED;
     case UsbCallKind::noDevice:
       return BITOSCOPE_DEVICE_GONE;
     default:
@@ -122,15 +129,34 @@ bool isInEndpoint(uint8_t endpoint) {
 std::string wrongDirection(uint8_t endpoint, std::string_view wanted) {
   std::array<char, 8> hex{};
   std::snprintf(hex.data(), hex.size(), "0x%02x", unsigned{endpoint});
-  return std::string("endpoint ") + hex.data() + " is no " + std::string(wanted) + " endpoint";
+  return std::format("endpoint {} is no {} endpoint", hex.data(), wanted);
 }
 
-std::expected<UsbPlace, std::string> placeOf(const bitoscope_found_device* device) {
-  if (device == nullptr) return std::unexpected(std::string("bitoscope_usb_open(): no device"));
+void copyText(std::string_view from, std::span<char> text) {
+  const size_t length = (std::min)(from.size(), text.size() - 1);
+  std::memcpy(text.data(), from.data(), length);
+  text[length] = '\0';
+}
+
+std::optional<UsbStringKind> stringKindOf(int string) {
+  switch (string) {
+    case BITOSCOPE_USB_STRING_MANUFACTURER:
+      return UsbStringKind::manufacturer;
+    case BITOSCOPE_USB_STRING_PRODUCT:
+      return UsbStringKind::product;
+    case BITOSCOPE_USB_STRING_SERIAL_NUMBER:
+      return UsbStringKind::serialNumber;
+    default:
+      return std::nullopt;
+  }
+}
+
+std::expected<UsbPlace, std::string> placeOf(const bitoscope_found_device* device, std::string_view caller) {
+  if (device == nullptr) return std::unexpected(std::format("{}(): no device", caller));
   const std::string id = device->id != nullptr ? device->id : "";
   const auto location = locationOf(*device);
   const auto usb = location ? plugin::usbLocationOf(*location) : std::nullopt;
-  if (!usb) return std::unexpected("device \"" + id + "\" was not found on USB");
+  if (!usb) return std::unexpected(std::format("device \"{}\" was not found on USB", id));
   return UsbPlace{usb->vendorId, usb->productId, usb->interfaceNumber, usb->bus, usb->address, usb->ports};
 }
 
@@ -164,11 +190,28 @@ extern "C" int bitoscope_usb_open(const bitoscope_found_device* device, bitoscop
   const int status = sdk::guarded([&] {
     if (usb == nullptr) return sdk::failed(BITOSCOPE_ERROR, "bitoscope_usb_open(): nowhere to put device");
     *usb = nullptr;
-    const auto place = sdk::placeOf(device);
+    const auto place = sdk::placeOf(device, "bitoscope_usb_open");
     if (!place) return sdk::failed(BITOSCOPE_ERROR, place.error());
     auto opened = sdk::openUsbDevice(*place, sdk::currentSystems(), sdk::kThisPlatformUsbRules);
     if (!opened) return sdk::failed(sdk::statusOf(opened.error().refusal), std::move(opened.error().text));
     *usb = sdk::adoptedUsbDevice(std::move(*opened));
+    return BITOSCOPE_OK;
+  });
+  if (status != BITOSCOPE_OK && reply != nullptr) (void)bitoscope_reply_message(reply, sdk::lastError().c_str());
+  return status;
+}
+
+extern "C" int bitoscope_usb_names_of(const bitoscope_found_device* device, bitoscope_usb_names* names,
+                                      bitoscope_reply* reply) {
+  const int status = sdk::guarded([&] {
+    if (names == nullptr) return sdk::failed(BITOSCOPE_ERROR, "bitoscope_usb_names_of(): nowhere to put names");
+    *names = {};
+    const auto place = sdk::placeOf(device, "bitoscope_usb_names_of");
+    if (!place) return sdk::failed(BITOSCOPE_ERROR, place.error());
+    auto read = sdk::usbStringsAt(*place, sdk::currentSystems(), sdk::kThisPlatformUsbRules);
+    if (!read) return sdk::failed(sdk::statusOf(read.error().refusal), std::move(read.error().text));
+    sdk::copyText(read->manufacturer, names->manufacturer);
+    sdk::copyText(read->product, names->product);
     return BITOSCOPE_OK;
   });
   if (status != BITOSCOPE_OK && reply != nullptr) (void)bitoscope_reply_message(reply, sdk::lastError().c_str());
@@ -180,6 +223,22 @@ extern "C" void bitoscope_usb_close(bitoscope_usb_device* usb) { delete usb; }
 extern "C" int bitoscope_usb_speed(const bitoscope_usb_device* usb) {
   if (usb == nullptr) return BITOSCOPE_USB_SPEED_UNKNOWN;
   return sdk::speedOf(usb->opened->system().speed());
+}
+
+extern "C" int bitoscope_usb_string(bitoscope_usb_device* usb, int string, char* text, size_t text_size) {
+  if (text == nullptr || text_size == 0) {
+    return sdk::failed(BITOSCOPE_ERROR, "bitoscope_usb_string(): nowhere to put string");
+  }
+  text[0] = '\0';
+  if (usb == nullptr) return sdk::failed(BITOSCOPE_ERROR, "bitoscope_usb_string(): no device");
+  return sdk::guarded([&] {
+    const auto kind = sdk::stringKindOf(string);
+    if (!kind) return sdk::failed(BITOSCOPE_ERROR, std::format("bitoscope_usb_string(): there is no string {}", string));
+    const auto read = usb->opened->system().string(*kind);
+    if (!read) return sdk::answered(read.error(), nullptr);
+    sdk::copyText(*read, {text, text_size});
+    return BITOSCOPE_OK;
+  });
 }
 
 extern "C" int bitoscope_usb_bulk_out(bitoscope_usb_device* usb, uint8_t endpoint, const void* data, size_t size,
@@ -266,13 +325,20 @@ Location toLocation(const UsbLocation& location) {
 }
 
 std::optional<UsbLocation> usbLocationOf(const Location& location) {
-  constexpr size_t kHeaderBytes = 7;
   constexpr size_t kMostPorts = 7;
   const std::vector<uint8_t>& place = location.place;
-  if (location.transport != Transport::usb || place.size() < kHeaderBytes) return std::nullopt;
-  if (place.size() > kHeaderBytes + kMostPorts) return std::nullopt;
+  if (location.transport != Transport::usb || place.size() < plugin_c_sdk::kUsbPlaceHeaderBytes) return std::nullopt;
+  if (place.size() > plugin_c_sdk::kUsbPlaceHeaderBytes + kMostPorts) return std::nullopt;
   return UsbLocation{plugin_c_sdk::le16At(place, 0), plugin_c_sdk::le16At(place, 2), place[4], place[5], place[6],
-                     std::vector<uint8_t>(place.begin() + kHeaderBytes, place.end())};
+                     std::vector<uint8_t>(place.begin() + plugin_c_sdk::kUsbPlaceHeaderBytes, place.end())};
+}
+
+std::expected<UsbNames, DeviceFailure> usbNamesOf(const FoundDevice& device) {
+  const plugin_c_sdk::CFoundDevice found(device.id, device.location, device.appearanceKey, nullptr);
+  bitoscope_usb_names names;
+  const int status = bitoscope_usb_names_of(&found.get(), &names, nullptr);
+  if (status != BITOSCOPE_OK) return std::unexpected(DeviceFailure{problemOf(status), bitoscope_usb_error_text()});
+  return UsbNames{names.manufacturer, names.product};
 }
 
 std::expected<UsbDevice, DeviceFailure> UsbDevice::open(const FoundDevice& device) {
@@ -295,6 +361,12 @@ void UsbDevice::close() { bitoscope_usb_close(std::exchange(device_, nullptr)); 
 
 UsbSpeed UsbDevice::speed() const { return static_cast<UsbSpeed>(bitoscope_usb_speed(device_)); }
 
+std::expected<std::string, UsbError> UsbDevice::string(UsbString which) {
+  std::array<char, BITOSCOPE_USB_STRING_BYTES> text{};
+  const int status = bitoscope_usb_string(device_, static_cast<int>(which), text.data(), text.size());
+  if (status != BITOSCOPE_OK) return std::unexpected(UsbError{status, bitoscope_usb_error_text(), 0});
+  return std::string(text.data());
+}
 
 std::expected<size_t, UsbError> UsbDevice::bulkOut(uint8_t endpoint, std::span<const uint8_t> data,
                                                    uint32_t timeoutMs) {
@@ -339,31 +411,11 @@ extern "C" int bitoscope_usb_location_of(const bitoscope_found_device* device, b
     const auto given = bitoscope::plugin_c_sdk::locationOf(*device);
     const auto usb = given ? plugin::usbLocationOf(*given) : std::nullopt;
     if (!usb) return BITOSCOPE_ERROR;
-    constexpr size_t kHeaderBytes = 7;
+    const uint8_t* ports =
+        usb->ports.empty() ? nullptr : device->place + bitoscope::plugin_c_sdk::kUsbPlaceHeaderBytes;
     *location = bitoscope_usb_location{usb->vendorId, usb->productId, usb->interfaceNumber, usb->bus, usb->address,
-                                       usb->ports.empty() ? nullptr : device->place + kHeaderBytes, usb->ports.size()};
+                                       ports, usb->ports.size()};
     return BITOSCOPE_OK;
-  } catch (...) {
-    return BITOSCOPE_ERROR;
-  }
-}
-
-extern "C" int bitoscope_add_usb_device(bitoscope_found_devices* found, const char* id,
-                                        const bitoscope_usb_location* location, const char* appearance_key) {
-  namespace plugin = bitoscope::plugin;
-  namespace sdk = bitoscope::plugin_c_sdk;
-  try {
-    if (found == nullptr) return BITOSCOPE_ERROR;
-    if (location == nullptr || (location->ports == nullptr && location->num_ports > 0)) {
-      return sdk::foundDeviceAnswer(
-          "bitoscope_add_usb_device",
-          std::unexpected("device \"" + std::string(id != nullptr ? id : "") + "\" gives no USB place"));
-    }
-    plugin::UsbLocation usb{location->vendor_id, location->product_id, location->interface_number, location->bus,
-                            location->address, {}};
-    if (location->ports != nullptr) usb.ports.assign(location->ports, location->ports + location->num_ports);
-    return sdk::foundDeviceAnswer("bitoscope_add_usb_device",
-                                  sdk::addFoundDevice(*found, id, plugin::toLocation(usb), appearance_key));
   } catch (...) {
     return BITOSCOPE_ERROR;
   }

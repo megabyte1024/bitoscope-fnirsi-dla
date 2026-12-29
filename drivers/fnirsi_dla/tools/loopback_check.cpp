@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "dla_session.h"
+#include "loopback_args.h"
 #include "fnirsi_protocol.h"
 #include "ring_reader.h"
 #include "sample_decode.h"
@@ -43,7 +44,6 @@ const std::vector<PortTest> kPorts = {
 
 bool startGenerator(bitoscope::host::pipe::SiggenClient& siggen, const PortTest& p) {
   const uint32_t mask = 1u << (static_cast<uint8_t>(p.port) - static_cast<uint8_t>(fnirsi::PwmPort::kP0));
-  // WHY: Siggen START starts what was last configured, so CONFIGURE the square wave before START.
   auto result = siggen.configureSquare(mask, {static_cast<uint64_t>(p.frequency_hz * 1000), 50});
   if (result) result = siggen.start(mask, bitoscope::host::pipe::StartMode::Independent);
   if (!result) {
@@ -84,7 +84,13 @@ using fnirsi::tools::extractChannelBits;
 
 }
 
-int main() {
+int main(int argc, char** argv) {
+  const auto asked = fnirsi::tools::loopbackArgsAsk(std::span<const char* const>(argv + 1, argv + argc));
+  if (asked != fnirsi::tools::LoopbackAsk::check) {
+    const bool help = asked == fnirsi::tools::LoopbackAsk::help;
+    std::fprintf(help ? stdout : stderr, "%s", std::string(fnirsi::tools::kLoopbackUsage).c_str());
+    return help ? 0 : 1;
+  }
   const std::filesystem::path driver_dir = BITOSCOPE_DEFAULT_DRIVER_DIR;
   std::printf("Starting %s from %s on connected DLA (timeout %llds)...\n",
               std::string(fnirsi::tools::kDlaDriver).c_str(), driver_dir.string().c_str(),
@@ -118,7 +124,6 @@ int main() {
   }
   std::this_thread::sleep_for(std::chrono::milliseconds(200));
 
-  // WHY: Capture starts only after this pause: PWM start and capture start are unsynchronized commands.
   auto reader = fnirsi::tools::RingReader::start(16, 4 * 1024 * 1024, onChunk);
   if (!reader.has_value()) {
     std::fprintf(stderr, "FAIL: %s\n", reader.error().c_str());

@@ -68,6 +68,7 @@ struct FlashResult {
   bool can_capture = true;
   int attempts = 0;
   std::string message;
+  bool replug_before_capture = false;
 };
 
 enum class CancelAnswer { kAccepted, kNeedsConfirmation, kTooLate };

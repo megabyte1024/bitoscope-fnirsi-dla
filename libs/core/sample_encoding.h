@@ -9,7 +9,6 @@
 
 namespace bitoscope::host {
 
-// WHY: Values are the wire's: a ring's chunk record carries them as they are. Never renumber.
 enum class SampleEncoding : uint32_t {
   Unspecified = 0,
   ChannelMajorPacked = 1,

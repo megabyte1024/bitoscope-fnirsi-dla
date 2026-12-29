@@ -34,8 +34,8 @@ std::filesystem::path linuxDeviceNode(const std::filesystem::path& deviceNodes, 
 
 UsbCheck checkUsbOnLinux(const FoundUsbDevice& device, const LinuxUsbCheckSeams& seams);
 
-std::expected<UsbStrings, std::string> linuxUsbStrings(const std::filesystem::path& sysfsDevices,
-                                                       const UsbDeviceRecord& record);
+std::expected<UsbStrings, std::string> usbStringsWithoutAskingDevice(const std::filesystem::path& sysfsDevices,
+                                                                     const UsbDeviceRecord& record);
 
 using SecondOpenAttempt = std::function<std::optional<ExclusiveOpenResult>()>;
 

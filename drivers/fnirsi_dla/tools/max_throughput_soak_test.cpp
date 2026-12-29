@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <memory>
 #include <optional>
@@ -18,6 +19,7 @@
 
 #include "console_code_page.h"
 #include "display_text.h"
+#include "dla_model.h"
 #include "dla_session.h"
 #include "fnirsi_protocol.h"
 #include "pwm_check.h"
@@ -38,21 +40,20 @@ using Clock = std::chrono::steady_clock;
 constexpr auto kCommandTimeout = std::chrono::seconds(15);
 constexpr auto kDriverStartTimeout = std::chrono::seconds(30);
 constexpr auto kStallThreshold = std::chrono::seconds(3);
-// WHY: First-chunk timeout must exceed one transfer's fill: seconds at 1 MHz for a large --usb-transfer-kib.
 constexpr auto kFirstChunkTimeout = std::chrono::seconds(10);
 constexpr auto kEndWait = std::chrono::seconds(3);
 constexpr auto kPoll = std::chrono::milliseconds(100);
 constexpr auto kProgressEvery = std::chrono::seconds(5);
-constexpr uint64_t kSlotBytes = 4 * 1024 * 1024;
+constexpr uint64_t kSlotBytes = tools::kSlotMiB * 1024 * 1024;
 
 std::optional<std::string> startGenerator(bitoscope::host::pipe::SiggenClient& siggen, uint32_t port,
                                           const tools::PortSignal& signal) {
   const uint32_t mask = 1u << port;
   if (auto configured = siggen.configureSquare(mask, {signal.milli_hz, signal.duty_percent}); !configured) {
-    return "P" + std::to_string(port) + ": " + configured.error();
+    return std::format("P{}: {}", port, configured.error());
   }
   if (auto started = siggen.start(mask, bitoscope::host::pipe::StartMode::Independent); !started) {
-    return "P" + std::to_string(port) + ": " + started.error();
+    return std::format("P{}: {}", port, started.error());
   }
   return std::nullopt;
 }
@@ -88,17 +89,16 @@ double samples(uint64_t num, uint64_t den) { return static_cast<double>(num) / s
 
 std::string inputText(uint32_t mask) {
   std::string out;
-  for (uint32_t c = 0; c < 16; ++c) {
-    if ((mask >> c) & 1u) out += (out.empty() ? "D" : ",D") + std::to_string(c);
+  for (uint32_t c = 0; c < fnirsi::kMostDlaInputs; ++c) {
+    if ((mask >> c) & 1u) out += std::format("{}{}", out.empty() ? "D" : ",D", c);
   }
   return out;
 }
 
-std::string signalText(const std::optional<tools::PortSignal>& signal) {
-  if (!signal) return "off";
+std::string signalText(const tools::PortSignal& signal) {
   char text[64];
-  std::snprintf(text, sizeof(text), "%.3f Hz, %u%% duty", static_cast<double>(signal->milli_hz) / 1000.0,
-                signal->duty_percent);
+  std::snprintf(text, sizeof(text), "%.3f Hz, %u%% duty", static_cast<double>(signal.milli_hz) / 1000.0,
+                signal.duty_percent);
   return text;
 }
 
@@ -116,18 +116,11 @@ void printPlan(const tools::SoakOptions& o, const std::vector<tools::CheckedChan
     std::printf("  USB transfers: automatic (8, each about 0.1 s of data, at most 1 MiB)\n");
   }
   std::printf("  Ring: %u slots of 4 MiB; checker: %s; %s\n", o.ringSlots(),
-              o.check_threads == 0 ? "on ring reader's thread" : (std::to_string(o.check_threads) + " thread(s)").c_str(),
+              o.check_threads == 0 ? "on ring reader's thread" : std::format("{} thread(s)", o.check_threads).c_str(),
               tools::toleranceText(o).c_str());
   for (uint32_t p = 0; p < tools::kRigPorts; ++p) {
-    const bool off = ((o.off_ports >> p) & 1u) != 0;
-    const bool changed = ((o.changedPorts() >> p) & 1u) != 0;
-    std::printf("  P%u: %s%s%s\n", p, off ? "off at start" : signalText(o.ports[p]).c_str(),
-                o.streamChannelOf(p) ? "" : " (its input is not in this capture)",
-                changed ? " (changed during run: its input is recorded, not checked)" : "");
-  }
-  for (const auto& change : o.changes) {
-    std::printf("  at %llu ms: P%u -> %s\n", static_cast<unsigned long long>(change.at_ms), change.port,
-                signalText(change.signal).c_str());
+    std::printf("  P%u: %s%s\n", p, signalText(o.ports[p]).c_str(),
+                o.streamChannelOf(p) ? "" : " (its input is not in this capture)");
   }
   for (const auto& c : checked) {
     const uint32_t input = o.inputOf(c.channel);
@@ -135,7 +128,7 @@ void printPlan(const tools::SoakOptions& o, const std::vector<tools::CheckedChan
                 tools::formatSamples(c.shape.period_num, c.shape.den).c_str(),
                 tools::formatSamples(c.shape.high_num, c.shape.den).c_str(),
                 tools::formatSamples(c.shape.lowNum(), c.shape.den).c_str(),
-                o.period[input] ? " (from --period)" : " (device's PWM clock model (100 MHz ticks))");
+                o.period[input] ? " (from --period)" : " (device's PWM clock model (200 MHz ticks))");
   }
 }
 
@@ -148,7 +141,7 @@ void printSummary(const tools::SoakOptions& o, const tools::SoakFacts& f, const 
               static_cast<unsigned long long>(o.rate_hz), o.channelCount(), inputText(o.channel_mask).c_str(),
               static_cast<double>(bits) / 1e9,
               static_cast<double>(bits) / 8e6, static_cast<unsigned long long>(o.seconds),
-              o.usb_transfer_kib ? (std::to_string(*o.usb_transfer_kib) + " KiB").c_str() : "automatic",
+              o.usb_transfer_kib ? std::format("{} KiB", *o.usb_transfer_kib).c_str() : "automatic",
               f.ring_slots);
   const double achieved = f.wall_seconds > 0 ? static_cast<double>(f.bytes) / 1e6 / f.wall_seconds : 0.0;
   std::printf("Received: %.1f MB in %llu chunks over %.3f s = %.1f MB/s; that is %.3f s of signal (samples per "
@@ -237,7 +230,6 @@ int run(int argc, char** argv) {
   facts.ring_slots = options.ringSlots();
   tools::PwmCheckReport report;
 
-  // WHY: Open timeline file before touching device or driver so a bad path fails fast.
   std::ofstream timeline_stream;
   if (options.timeline_file) {
     timeline_stream.open(*options.timeline_file, std::ios::out | std::ios::trunc);
@@ -263,15 +255,14 @@ int run(int argc, char** argv) {
   session_options.request_timeout = kCommandTimeout;
   std::printf("Starting %s from %s on %s...\n", std::string(tools::kDlaDriver).c_str(),
               session_options.driver_dir.string().c_str(),
-              options.driver_device_id ? ("DLA '" + *options.driver_device_id + "'").c_str() : "connected DLA");
+              options.driver_device_id ? std::format("DLA '{}'", *options.driver_device_id).c_str() : "connected DLA");
   auto session = tools::DlaSession::open(session_options);
   if (!session) return finishWith(session.error());
   auto& la = (*session)->la();
   auto& siggen = (*session)->siggen();
   const std::string& driver_device_id = (*session)->driverDeviceId();
   if (!la.capabilities().bulk_ring) {
-    return finishWith("driver '" + driver_device_id +
-                      "' does not write bulk ring, only way samples travel");
+    return finishWith(std::format("driver '{}' does not write bulk ring, only way samples travel", driver_device_id));
   }
   std::printf("Opened '%s' (%s); its la.acquisition writes bulk ring.\n", driver_device_id.c_str(),
               (*session)->deviceName().c_str());
@@ -280,50 +271,43 @@ int run(int argc, char** argv) {
     const bitoscope::ipc::props::PropertyValue kib{"usb_transfer_kib", int64_t{*options.usb_transfer_kib}};
     if (auto set = (*session)->setProperties(bitoscope::host::pipe::kLaAcquisitionFacetName, std::span(&kib, 1));
         !set) {
-      return finishWith("driver refused usb_transfer_kib=" + std::to_string(*options.usb_transfer_kib) + ": " +
-                        set.error());
+      return finishWith(std::format("driver refused usb_transfer_kib={}: {}", *options.usb_transfer_kib, set.error()));
     }
   }
 
   constexpr uint32_t kAllPorts = (1u << tools::kRigPorts) - 1;
-  std::printf("Starting PWM on P0-P3%s...\n", options.off_ports != 0 ? " (but those --off leaves off)" : "");
+  std::printf("Starting PWM on P0-P3...\n");
   for (uint32_t p = 0; p < tools::kRigPorts; ++p) {
-    if ((options.off_ports >> p) & 1u) continue;
     if (auto error = startGenerator(siggen, p, options.ports[p])) {
       stopGenerator(siggen, kAllPorts);
-      return finishWith("could not start generator: " + *error);
+      return finishWith(std::format("could not start generator: {}", *error));
     }
   }
   std::this_thread::sleep_for(std::chrono::milliseconds(200));
 
-  // WHY: Checker is published to the reader thread before START; no slot can arrive earlier.
   Progress progress;
   std::atomic<tools::PwmStreamChecker*> checker_for_reader{nullptr};
-  // WHY: Only the ring reader thread touches deficit stats, so no lock; main reads them after stop() joins it.
   tools::DeficitStats& deficit = facts.deficit;
   bool first_chunk_seen = false;
   int64_t first_chunk_ns = 0;
-  // WHY: Recorded segments are written on the reader thread; main reads them only after stop() joins it.
   const auto recorded = tools::recordedInputs(options);
   std::vector<tools::RunSegmentRecorder> recorders;
   for (const auto& r : recorded) {
     auto recorder = tools::RunSegmentRecorder::create(options.channelCount(), r.stream_channel, options.run_tolerance);
     if (!recorder) {
       stopGenerator(siggen, kAllPorts);
-      return finishWith("cannot record D" + std::to_string(r.input) + ": " + recorder.error());
+      return finishWith(std::format("cannot record D{}: {}", r.input, recorder.error()));
     }
     recorders.push_back(std::move(*recorder));
   }
-  std::atomic<uint64_t> samples_seen{0};
   auto reader = tools::RingReader::start(
       options.ringSlots(), kSlotBytes,
       [&progress, &checker_for_reader, &deficit, &timeline_stream, &options, &first_chunk_seen, &first_chunk_ns,
-       &recorders, &samples_seen](const bitoscope::bulk_ring::ChunkHeader& header, std::span<const uint8_t> payload) {
+       &recorders](const bitoscope::bulk_ring::ChunkHeader& header, std::span<const uint8_t> payload) {
         const int64_t t0 = nowNs();
         auto* checker = checker_for_reader.load(std::memory_order_acquire);
         if (checker) checker->checkChunk(header, payload);
         for (auto& recorder : recorders) recorder.feed(payload);
-        samples_seen.store(header.first_sample_index + header.num_samples, std::memory_order_relaxed);
         const int64_t t1 = nowNs();
         progress.busy_ns.fetch_add(t1 - t0, std::memory_order_relaxed);
         progress.bytes.fetch_add(payload.size(), std::memory_order_relaxed);
@@ -350,7 +334,7 @@ int run(int argc, char** argv) {
   if (!checker.has_value()) {
     (*reader)->stop();
     stopGenerator(siggen, kAllPorts);
-    return finishWith("cannot make checker: " + checker.error());
+    return finishWith(std::format("cannot make checker: {}", checker.error()));
   }
   checker_for_reader.store(checker->get(), std::memory_order_release);
 
@@ -366,42 +350,14 @@ int run(int argc, char** argv) {
   if (auto started = la.start(start); !started) {
     (*reader)->stop();
     stopGenerator(siggen, kAllPorts);
-    return finishWith("driver refused START: " + started.error());
+    return finishWith(std::format("driver refused START: {}", started.error()));
   }
   const int64_t start_ns = nowNs();
   const auto run_start = Clock::now();
   const auto run_end = run_start + std::chrono::seconds(options.seconds);
   auto next_progress = Clock::now() + kProgressEvery;
-  size_t next_change = 0;
-  std::vector<std::string> change_log;
-  bool change_failed = false;
   while (Clock::now() < run_end) {
-    std::this_thread::sleep_for(next_change < options.changes.size() ? std::chrono::milliseconds(5) : kPoll);
-    while (next_change < options.changes.size() &&
-           Clock::now() - run_start >= std::chrono::milliseconds(options.changes[next_change].at_ms)) {
-      const tools::PwmChange& change = options.changes[next_change++];
-      const uint64_t before = samples_seen.load(std::memory_order_relaxed);
-      const double sent_ms = secondsBetween(start_ns, nowNs()) * 1000.0;
-      std::optional<std::string> error;
-      if (change.signal) {
-        error = startGenerator(siggen, change.port, *change.signal);
-      } else if (auto stopped = siggen.stop(1u << change.port); !stopped) {
-        error = "P" + std::to_string(change.port) + ": " + stopped.error();
-      }
-      const double answered_ms = secondsBetween(start_ns, nowNs()) * 1000.0;
-      char line[256];
-      std::snprintf(line, sizeof(line),
-                    "at %.1f ms (asked for %llu ms) P%u -> %s: %s, answered at %.1f ms; stream had delivered "
-                    "%llu samples when it was sent and %llu when it was answered",
-                    sent_ms, static_cast<unsigned long long>(change.at_ms), change.port,
-                    signalText(change.signal).c_str(), error ? ("REFUSED: " + *error).c_str() : "accepted",
-                    answered_ms, static_cast<unsigned long long>(before),
-                    static_cast<unsigned long long>(samples_seen.load(std::memory_order_relaxed)));
-      std::printf("  %s\n", line);
-      std::fflush(stdout);
-      change_log.emplace_back(line);
-      change_failed = change_failed || error.has_value();
-    }
+    std::this_thread::sleep_for(kPoll);
     if ((*reader)->end() != tools::RingReader::End::Open) {
       facts.ring_end_before_stop = true;
       break;
@@ -458,8 +414,7 @@ int run(int argc, char** argv) {
   }
   report = (*checker)->report();
   if (!recorded.empty()) {
-    std::printf("\n=== Generator during run ===\n");
-    for (const auto& line : change_log) std::printf("  %s\n", line.c_str());
+    std::printf("\n=== Recorded runs ===\n");
     for (size_t i = 0; i < recorded.size(); ++i) {
       const auto segments = recorders[i].segments();
       std::printf("  D%u (stream channel %u), %zu segment(s) of like runs (tolerance %u):\n", recorded[i].input,
@@ -484,25 +439,6 @@ int run(int argc, char** argv) {
         std::printf("\n");
       }
     }
-    std::printf("  Expected periods at %llu Hz (device's PWM clock model):\n",
-                static_cast<unsigned long long>(options.rate_hz));
-    for (uint32_t p = 0; p < tools::kRigPorts; ++p) {
-      if (((options.changedPorts() >> p) & 1u) == 0) continue;
-      std::vector<tools::PortSignal> signals;
-      if (((options.off_ports >> p) & 1u) == 0) signals.push_back(options.ports[p]);
-      for (const auto& change : options.changes) {
-        if (change.port == p && change.signal) signals.push_back(*change.signal);
-      }
-      for (const auto& signal : signals) {
-        const auto shape = tools::dlaPwmShape(options.rate_hz, signal.milli_hz, signal.duty_percent);
-        std::printf("    P%u %s: %s\n", p, signalText(signal).c_str(),
-                    shape ? ("period " + tools::formatSamples(shape->period_num, shape->den) + ", high " +
-                             tools::formatSamples(shape->high_num, shape->den) + " samples")
-                                .c_str()
-                          : shape.error().c_str());
-      }
-    }
-    if (change_failed) std::printf("  Generator command during run was REFUSED (above).\n");
   }
   return finishWith("");
 }
@@ -510,7 +446,6 @@ int run(int argc, char** argv) {
 }
 
 int main(int argc, char** argv) {
-  // WHY: Failure reasons carry a superscript two, so console must be UTF-8 while running and restored after.
   return bitoscope::console::runWithUtf8Console(bitoscope::console::systemConsoleCodePage(),
                                                [&] { return run(argc, argv); });
 }

@@ -13,6 +13,8 @@
 
 namespace bitoscope::plugin_c_sdk {
 
+uint32_t everyChannel(uint32_t channels);
+
 std::string maskText(uint32_t mask);
 
 std::string bytesText(uint64_t bytes);
@@ -24,9 +26,9 @@ class DeviceByteCompactor {
   static std::expected<DeviceByteCompactor, std::string> create(const bitoscope_device_bytes& bytes,
                                                                 uint32_t device_channels, uint32_t capture_mask);
 
-  bool channelMajor() const { return channel_major_; }
+  bool capturedChannelMajor() const { return captured_channel_major_; }
   bool copies() const { return kind_ == Kind::copy; }
-  uint32_t unitSamples() const { return channel_major_ ? 8 : 1; }
+  uint32_t unitSamples() const { return captured_channel_major_ ? 8 : 1; }
   uint32_t deviceUnitBytes() const { return stride_; }
   uint32_t capturedUnitBytes() const { return out_bytes_; }
   uint32_t carriedChannels() const { return carried_channels_; }
@@ -34,12 +36,12 @@ class DeviceByteCompactor {
   void compact(const uint8_t* device, uint64_t units, uint8_t* captured) const;
 
  private:
-  enum class Kind { copy, lowest, table, gather };
+  enum class Kind { copy, lowest, table, gather, unpack };
 
   DeviceByteCompactor() = default;
 
   Kind kind_ = Kind::copy;
-  bool channel_major_ = false;
+  bool captured_channel_major_ = false;
   uint32_t stride_ = 0;
   uint32_t out_bytes_ = 0;
   uint32_t carried_channels_ = 0;

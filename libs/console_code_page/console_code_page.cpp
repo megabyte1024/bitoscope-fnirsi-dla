@@ -79,7 +79,6 @@ int runWithUtf8Console(ConsoleCodePage& console, const std::function<int()>& run
   try {
     return run();
   } catch (...) {
-    // WHY: Restore the code page first: an uncaught exception ends in std::terminate(), which need not unwind.
     utf8.restore();
     throw;
   }

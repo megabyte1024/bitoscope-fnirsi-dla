@@ -2,7 +2,7 @@
 
 cmake_minimum_required(VERSION 3.30...4.4)
 
-project(bitoscope_fnirsi_dla VERSION 0.5.1 LANGUAGES CXX)
+project(bitoscope_fnirsi_dla VERSION 0.6.0 LANGUAGES CXX)
 set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
@@ -11,6 +11,7 @@ endif()
 
 if(EXISTS "${CMAKE_SOURCE_DIR}/private/CMakeLists.txt")
   set(BITOSCOPE_PRIVATE_TREE ON)
+  enable_testing()
 else()
   set(BITOSCOPE_PRIVATE_TREE OFF)
 endif()
@@ -19,6 +20,10 @@ include(cmake/BitoscopeDeps.cmake)
 
 include(cmake/BitoscopeOwnTargetWarnings.cmake)
 
+include(cmake/BitoscopeUtf8CodePage.cmake)
+
+include(cmake/BitoscopeInstallPlugins.cmake)
+
 include(cmake/BitoscopeBuildJobs.cmake)
 
 include(cmake/BitoscopeOptimization.cmake)
@@ -26,9 +31,9 @@ include(cmake/BitoscopeOptimization.cmake)
 find_package(Threads REQUIRED)
 
 function(bitoscope_enable_warnings target)
-  # WHY: C4324 only reports padding an alignas asks for, GCC and Clang have no such warning (owner, 2026-10-21).
+  set(allow_padding_from_alignas /wd4324)
   target_compile_options(${target} PRIVATE
-      $<$<CXX_COMPILER_ID:MSVC>:/W4;/wd4324>
+      $<$<CXX_COMPILER_ID:MSVC>:/W4;${allow_padding_from_alignas}>
       $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>
   )
 endfunction()
@@ -44,10 +49,9 @@ function(bitoscope_driver_executable target)
   set_target_properties(${target} PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${BITOSCOPE_DRIVER_OUTPUT_DIR}")
 endfunction()
 
-if(BITOSCOPE_PRIVATE_TREE)
-  # WHY: Here, not in private dir: ctest reads test files from the root down, and dirs added before write none.
-  enable_testing()
-endif()
+cmake_language(DEFER CALL bitoscope_enable_warnings_on_own_targets "${CMAKE_SOURCE_DIR}")
+cmake_language(DEFER CALL bitoscope_optimize_own_targets "${CMAKE_SOURCE_DIR}")
+cmake_language(DEFER CALL bitoscope_use_utf8_in_own_programs "${CMAKE_SOURCE_DIR}")
 
 add_subdirectory(proto/capnp)
 add_subdirectory(proto/driver_capnp)
@@ -67,12 +71,8 @@ add_subdirectory(libs/core)
 add_subdirectory(cli)
 add_subdirectory(drivers/fnirsi_dla)
 
-install(TARGETS fnirsi_dla RUNTIME DESTINATION drivers)
+bitoscope_install_plugins("${BITOSCOPE_DRIVER_OUTPUT_DIR}" drivers fnirsi_dla)
 
 if(BITOSCOPE_PRIVATE_TREE)
   add_subdirectory(private)
 endif()
-
-# WHY: Last, after every add_subdirectory: a target added below this line would get no warnings or optimization.
-bitoscope_enable_warnings_on_own_targets("${CMAKE_SOURCE_DIR}")
-bitoscope_optimize_own_targets("${CMAKE_SOURCE_DIR}")

@@ -7,7 +7,6 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
-#include <charconv>
 #include <cstdint>
 #include <format>
 #include <limits>
@@ -17,6 +16,9 @@
 #include <type_traits>
 #include <utility>
 #include <variant>
+
+#include "numbers_as_text.h"
+#include "magnitude.h"
 
 namespace bitoscope::device_properties {
 
@@ -52,103 +54,9 @@ std::optional<int> prefixExponent(char c) {
 }
 
 std::string formatExactDecimal(int64_t raw, int scale) {
-  const bool negative = raw < 0;
-  // WHY: Negate in uint64_t: signed negation of INT64_MIN is undefined behaviour.
-  const uint64_t magnitude = negative ? (0 - static_cast<uint64_t>(raw)) : static_cast<uint64_t>(raw);
-  std::string digits = std::to_string(magnitude);
-
-  std::string result;
-  if (scale <= 0) {
-    digits.append(static_cast<size_t>(-scale), '0');
-    result = digits;
-  } else {
-    const size_t decimals = static_cast<size_t>(scale);
-    if (digits.size() <= decimals) {
-      digits.insert(0, decimals - digits.size() + 1, '0');
-    }
-    const size_t point = digits.size() - decimals;
-    std::string fraction = digits.substr(point);
-    while (!fraction.empty() && fraction.back() == '0') fraction.pop_back();
-    result = digits.substr(0, point);
-    if (!fraction.empty()) result += "." + fraction;
-  }
-  return negative ? "-" + result : result;
-}
-
-std::expected<int64_t, std::string> scaleExact(bool negative, std::string digits, long long exp) {
-  if (exp >= 0) {
-    digits.append(static_cast<size_t>(exp), '0');
-  } else {
-    const size_t lose = static_cast<size_t>(-exp);
-    std::string dropped;
-    std::string kept;
-    if (lose >= digits.size()) {
-      dropped = digits;
-      kept = "0";
-    } else {
-      dropped = digits.substr(digits.size() - lose);
-      kept = digits.substr(0, digits.size() - lose);
-    }
-    for (const char c : dropped) {
-      if (c != '0') return std::unexpected(std::string("inexact"));
-    }
-    digits = std::move(kept);
-  }
-
-  const size_t firstNonZero = digits.find_first_not_of('0');
-  digits = (firstNonZero == std::string::npos) ? std::string("0") : digits.substr(firstNonZero);
-
-  constexpr std::string_view kMaxPositive = "9223372036854775807";
-  constexpr std::string_view kMaxNegative = "9223372036854775808";
-
-  if (negative && digits == kMaxNegative) {
-    return std::numeric_limits<int64_t>::min();
-  }
-  const std::string_view limit = negative ? kMaxNegative : kMaxPositive;
-  if (digits.size() > limit.size() || (digits.size() == limit.size() && digits > limit)) {
-    return std::unexpected(std::string("overflow"));
-  }
-
-  int64_t magnitude = 0;
-  const auto result = std::from_chars(digits.data(), digits.data() + digits.size(), magnitude);
-  if (result.ec != std::errc{}) {
-    return std::unexpected(std::string("overflow"));
-  }
-  return negative ? -magnitude : magnitude;
-}
-
-struct ParsedNumber {
-  bool negative = false;
-  std::string digits;
-  long long fracExp = 0;
-};
-
-std::optional<ParsedNumber> scanNumber(std::string_view text, std::string_view& restOut) {
-  size_t i = 0;
-  bool negative = false;
-  if (i < text.size() && text[i] == '-') {
-    negative = true;
-    ++i;
-  }
-  const size_t intStart = i;
-  while (i < text.size() && text[i] >= '0' && text[i] <= '9') ++i;
-  const std::string_view intPart = text.substr(intStart, i - intStart);
-
-  std::string_view fracPart;
-  if (i < text.size() && text[i] == '.') {
-    ++i;
-    const size_t fracStart = i;
-    while (i < text.size() && text[i] >= '0' && text[i] <= '9') ++i;
-    fracPart = text.substr(fracStart, i - fracStart);
-  }
-  if (intPart.empty() && fracPart.empty()) return std::nullopt;
-
-  restOut = text.substr(i);
-  ParsedNumber number;
-  number.negative = negative;
-  number.digits = std::string(intPart) + std::string(fracPart);
-  number.fracExp = -static_cast<long long>(fracPart.size());
-  return number;
+  uint64_t magnitude = display_text::magnitudeOf(raw);
+  for (; scale < 0; ++scale) magnitude *= 10;
+  return std::format("{}{}", raw < 0 ? "-" : "", display_text::formatFixed(magnitude, static_cast<unsigned>(scale)));
 }
 
 std::expected<int, std::string> parseUnitSuffix(std::string_view rest, props::Unit unit,
@@ -172,26 +80,23 @@ std::expected<int, std::string> parseUnitSuffix(std::string_view rest, props::Un
 
 std::expected<int64_t, std::string> parseNumericText(std::string_view text, props::Unit unit,
                                                       uint32_t digits, std::string_view propertyName) {
-  std::string_view rest;
-  const auto number = scanNumber(text, rest);
-  if (!number.has_value()) {
+  const auto number = display_text::readNumber(text, std::format("\"{}\"", propertyName));
+  if (!number) return std::unexpected(number.error());
+  if (number->digits.empty()) {
     return std::unexpected(std::format("\"{}\": '{}' is not number", propertyName, text));
   }
-  while (!rest.empty() && rest.front() == ' ') rest.remove_prefix(1);
-  const auto prefixExp = parseUnitSuffix(rest, unit, propertyName);
-  if (!prefixExp.has_value()) {
-    return std::unexpected(prefixExp.error());
+  const auto prefixExp = parseUnitSuffix(number->unit, unit, propertyName);
+  if (!prefixExp) return std::unexpected(prefixExp.error());
+  const auto magnitude = display_text::timesPowerOfTen(*number, *prefixExp + static_cast<int>(digits));
+  if (!magnitude && magnitude.error() == display_text::NotWhole::Finer) {
+    return std::unexpected(std::format(
+        "\"{}\": '{}' is finer than its {} digit(s); it is never rounded", propertyName, text, digits));
   }
-  const long long totalExp = number->fracExp + *prefixExp + static_cast<long long>(digits);
-  const auto scaled = scaleExact(number->negative, number->digits, totalExp);
-  if (!scaled.has_value()) {
-    if (scaled.error() == "inexact") {
-      return std::unexpected(std::format(
-          "\"{}\": '{}' is finer than its {} digit(s); it is never rounded", propertyName, text, digits));
-    }
+  const uint64_t most = uint64_t{std::numeric_limits<int64_t>::max()} + (number->negative ? 1 : 0);
+  if (!magnitude || *magnitude > most) {
     return std::unexpected(std::format("\"{}\": '{}' is too large to represent", propertyName, text));
   }
-  return *scaled;
+  return static_cast<int64_t>(number->negative ? 0 - *magnitude : *magnitude);
 }
 
 std::string formatNumeric(int64_t raw, uint32_t propertyDigits, props::Unit unit) {
@@ -200,10 +105,10 @@ std::string formatNumeric(int64_t raw, uint32_t propertyDigits, props::Unit unit
     return formatExactDecimal(raw, static_cast<int>(propertyDigits));
   }
   if (raw == 0) {
-    return formatExactDecimal(0, static_cast<int>(propertyDigits)) + " " + std::string(symbol);
+    return std::format("{} {}", formatExactDecimal(0, static_cast<int>(propertyDigits)), symbol);
   }
 
-  const uint64_t magnitude = raw < 0 ? (0 - static_cast<uint64_t>(raw)) : static_cast<uint64_t>(raw);
+  const uint64_t magnitude = display_text::magnitudeOf(raw);
   const int numDigits = static_cast<int>(std::to_string(magnitude).size());
 
   static constexpr std::array<std::pair<std::string_view, int>, 8> kCandidates = {
@@ -211,12 +116,11 @@ std::string formatNumeric(int64_t raw, uint32_t propertyDigits, props::Unit unit
   for (const auto& [prefixSymbol, exp] : kCandidates) {
     if (numDigits > static_cast<int>(propertyDigits) + exp) {
       const int scale = static_cast<int>(propertyDigits) + exp;
-      return formatExactDecimal(raw, scale) + " " + std::string(prefixSymbol) + std::string(symbol);
+      return std::format("{} {}{}", formatExactDecimal(raw, scale), prefixSymbol, symbol);
     }
   }
-  // WHY: Unreachable after checkTree() but kept: a caller may pass a tree checkTree() never validated.
   const int scale = static_cast<int>(propertyDigits) - 12;
-  return formatExactDecimal(raw, scale) + " p" + std::string(symbol);
+  return std::format("{} p{}", formatExactDecimal(raw, scale), symbol);
 }
 
 std::optional<bool> parseBoolean(std::string_view text) {
@@ -312,7 +216,7 @@ std::expected<void, std::string> checkNodes(const std::vector<PropertyNode>& nod
         return std::unexpected(
             std::format("{}: group has empty name", path.empty() ? std::string("(top level)") : path));
       }
-      const std::string childPath = path.empty() ? group->name : path + " > " + group->name;
+      const std::string childPath = path.empty() ? group->name : std::format("{} > {}", path, group->name);
       if (auto r = checkNodes(group->nodes, childPath, seenIds); !r.has_value()) return r;
       continue;
     }
@@ -529,7 +433,7 @@ void collectListing(const std::vector<PropertyNode>& nodes, const std::string& p
     if (const auto* p = std::get_if<Property>(&n.node)) {
       out.push_back(PropertyListing{path, p});
     } else if (const auto* g = std::get_if<PropertyGroup>(&n.node)) {
-      const std::string childPath = path.empty() ? g->name : path + " > " + g->name;
+      const std::string childPath = path.empty() ? g->name : std::format("{} > {}", path, g->name);
       collectListing(g->nodes, childPath, out);
     }
   }
@@ -547,15 +451,16 @@ std::expected<std::vector<PropertyValue>, std::string> readSettings(
   std::vector<PropertyValue> values;
   values.reserve(settings.size());
   for (const auto& [id, text] : settings) {
-    const std::string typed = id + "=" + text + ": ";
+    const std::string typed = std::format("{}={}: ", id, text);
     const Property* property = findProperty(nodes, id);
     if (property == nullptr) {
       std::string ids;
       for (const PropertyListing& listed : listProperties(nodes)) {
-        ids += (ids.empty() ? "" : ", ") + listed.property->id;
+        ids += std::format("{}{}", ids.empty() ? "" : ", ", listed.property->id);
       }
-      return std::unexpected(typed + "no property has id '" + id + "'; " +
-                             (ids.empty() ? std::string("this device lists no properties") : "ids are: " + ids));
+      return std::unexpected(std::format(
+          "{}no property has id '{}'; {}", typed, id,
+          ids.empty() ? std::string("this device lists no properties") : std::format("ids are: {}", ids)));
     }
     auto value = parseValue(*property, text);
     if (!value.has_value()) return std::unexpected(typed + value.error());

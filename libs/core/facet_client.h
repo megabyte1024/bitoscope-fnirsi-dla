@@ -14,8 +14,6 @@
 
 namespace bitoscope::host {
 
-inline constexpr std::string_view kTransportErrorPrefix = "transport error: ";
-
 struct PropertiesRefusal {
   std::string message;
   std::string property;
@@ -29,14 +27,12 @@ class FacetTransport {
                                                                std::string_view facet,
                                                                std::string_view payload) = 0;
 
-  // WHY: setProperties() is not pure virtual: most transports predate properties; the base answers as an old driver.
   virtual std::expected<void, PropertiesRefusal> setProperties(std::string_view driver_device_id, std::string_view facet,
                                                                 std::span<const ipc::props::PropertyValue> values) {
     (void)driver_device_id;
     (void)facet;
     (void)values;
-    return std::unexpected(
-        PropertiesRefusal{std::string(kTransportErrorPrefix) + "this transport does not implement setProperties", {}});
+    return std::unexpected(PropertiesRefusal{"this transport does not implement setProperties", {}});
   }
 };
 

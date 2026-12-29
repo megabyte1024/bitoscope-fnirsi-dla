@@ -11,6 +11,7 @@
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
+#include <format>
 #include <string>
 #include <system_error>
 
@@ -21,8 +22,7 @@ namespace bitoscope::plugin_c_sdk {
 namespace {
 
 std::string systemError(std::string_view what, int errorNumber) {
-  return std::string(what) + ": " + std::generic_category().message(errorNumber) + " (errno " +
-         std::to_string(errorNumber) + ")";
+  return std::format("{}: {} (errno {})", what, std::generic_category().message(errorNumber), errorNumber);
 }
 
 }
@@ -34,16 +34,15 @@ void readUevents(int socketFd, int stopFd, const std::vector<UsbId>& ids, const 
     pollfd fds[2] = {{socketFd, POLLIN, 0}, {stopFd, POLLIN, 0}};
     const int ready = ::poll(fds, 2, -1);
     if (ready < 0) {
-      const int error = errno;  // WHY: read errno at once, before anything else can change it
+      const int error = errno;
       if (error == EINTR) continue;
       failed(systemError("device event socket could not be waited on", error));
       return;
     }
     if (fds[1].revents & POLLIN) return;
-    // WHY: Recv on ANY event: POLLERR/POLLNVAL come without POLLIN, and reading only on POLLIN spins forever.
     if (fds[0].revents == 0) continue;
     const ssize_t n = ::recv(socketFd, buffer.data(), buffer.size(), 0);
-    const int error = n < 0 ? errno : 0;  // WHY: read errno at once, before anything else can change it
+    const int error = n < 0 ? errno : 0;
     const UeventRecvAction what = classifyUeventRecv(n, error);
     if (what == UeventRecvAction::stopReading) {
       failed(systemError("device event socket could not be read", error));

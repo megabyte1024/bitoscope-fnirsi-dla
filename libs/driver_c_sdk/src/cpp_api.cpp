@@ -7,12 +7,14 @@
 #include <algorithm>
 #include <cstdio>
 #include <exception>
+#include <format>
 #include <string>
 #include <utility>
 #include <variant>
 
 #include "cpp_twins.h"
 #include "device_location.h"
+#include "numbers_as_text.h"
 #include "place_bytes.h"
 #include "driver_model.h"
 #include "facet_properties.h"
@@ -23,13 +25,15 @@
 
 namespace bitoscope::plugin {
 
+using display_text::withThousands;
+
 namespace {
 
 bool sizeMatches(Sink& sink, std::span<const uint8_t> samples, uint64_t numSamples) {
   const uint64_t want = sink.sampleBytes(numSamples);
   if (samples.size() == want) return true;
-  sink.fail("write of " + std::to_string(numSamples) + " samples with " + std::to_string(samples.size()) +
-                   " bytes; they take " + std::to_string(want) + " bytes");
+  sink.fail(std::format("write of {} samples with {} bytes; they take {} bytes", withThousands(numSamples),
+                        withThousands(samples.size()), withThousands(want)));
   return false;
 }
 
@@ -126,8 +130,8 @@ std::expected<void, std::string> refusalOf(int status, const bitoscope_reply& re
 std::expected<void, std::string> Device::add(const LogicAnalyzerInfo& analyzer) {
   const plugin_c_sdk::CLogicAnalyzer twin(analyzer);
   if (!twin.error().empty()) {
-    std::string why = "logic analyzer was refused: its properties: " + twin.error();
-    bitoscope_log(BITOSCOPE_LOG_ERROR, "%s", why.c_str());
+    std::string why = std::format("logic analyzer was refused: its properties: {}", twin.error());
+    log(LogLevel::error, "{}", why);
     return std::unexpected(std::move(why));
   }
   bitoscope_reply reply;
@@ -137,8 +141,8 @@ std::expected<void, std::string> Device::add(const LogicAnalyzerInfo& analyzer) 
 std::expected<void, std::string> Device::add(const SignalGeneratorInfo& generator) {
   const plugin_c_sdk::CSignalGenerator twin(generator);
   if (!twin.error().empty()) {
-    std::string why = "signal generator was refused: its properties: " + twin.error();
-    bitoscope_log(BITOSCOPE_LOG_ERROR, "%s", why.c_str());
+    std::string why = std::format("signal generator was refused: its properties: {}", twin.error());
+    log(LogLevel::error, "{}", why);
     return std::unexpected(std::move(why));
   }
   bitoscope_reply reply;
@@ -152,14 +156,15 @@ class SessionFacet final : public plugin_c_sdk::FacetHandler {
   SessionFacet(std::string name, Session* session) : name_(std::move(name)), session_(session) {}
 
   plugin_c_sdk::FacetAnswer handle(std::span<const uint8_t> payload) override {
-    if (session_ == nullptr) return ipc::Refusal{"facet \"" + name_ + "\" has no session", 0};
+    if (session_ == nullptr) return ipc::Refusal{std::format("facet \"{}\" has no session", name_)};
     try {
       auto answer = session_->command(name_, payload);
-      if (!answer) return ipc::Refusal{"facet \"" + name_ + "\" does not know this command: " + answer.error(), 0};
+      if (!answer) return ipc::Refusal{std::format("facet \"{}\" does not know this command: {}", name_,
+                                                   answer.error())};
       return ipc::FacetReply{answer->ok, std::move(answer->message),
                              ipc::Bytes(answer->payload.begin(), answer->payload.end())};
     } catch (const std::exception& e) {
-      return ipc::FacetReply{false, std::string("facet's command function threw: ") + e.what(), {}};
+      return ipc::FacetReply{false, std::format("facet's command function threw: {}", e.what()), {}};
     } catch (...) {
       return ipc::FacetReply{false, "facet's command function threw", {}};
     }
@@ -293,9 +298,9 @@ int deviceCall(bitoscope_reply* reply, std::string_view function, Call&& call) {
     if (done) return BITOSCOPE_OK;
     failure = std::move(done.error());
   } catch (const std::exception& e) {
-    failure.detail = std::string(function) + " threw: " + e.what();
+    failure.detail = std::format("{} threw: {}", function, e.what());
   } catch (...) {
-    failure.detail = std::string(function) + " threw";
+    failure.detail = std::format("{} threw", function);
   }
   if (!failure.detail.empty()) (void)bitoscope_reply_message(reply, failure.detail.c_str());
   return statusOf(failure.problem);
@@ -323,7 +328,7 @@ int Driver::enumerate(void* user, const bitoscope_connection* connection, bitosc
   try {
     auto ids = self->description_.enumerate(plugin_c_sdk::cppConnection(connection));
     if (!ids) {
-      bitoscope_log(BITOSCOPE_LOG_ERROR, "devices could not be looked for: %s", ids.error().c_str());
+      log(LogLevel::error, "devices could not be looked for: {}", ids.error());
       return BITOSCOPE_ERROR;
     }
     for (const EnumeratedDevice& device : *ids) {
@@ -331,9 +336,9 @@ int Driver::enumerate(void* user, const bitoscope_connection* connection, bitosc
     }
     return BITOSCOPE_OK;
   } catch (const std::exception& e) {
-    bitoscope_log(BITOSCOPE_LOG_ERROR, "enumerate threw: %s", e.what());
+    log(LogLevel::error, "enumerate threw: {}", e.what());
   } catch (...) {
-    bitoscope_log(BITOSCOPE_LOG_ERROR, "enumerate threw");
+    log(LogLevel::error, "enumerate threw");
   }
   return BITOSCOPE_ERROR;
 }
@@ -356,8 +361,8 @@ int Driver::open(void* user, const bitoscope_found_device* found, bitoscope_devi
     if (!opened) return std::unexpected(std::move(opened.error()));
     if (*opened == nullptr) return std::unexpected(DeviceFailure{DeviceProblem::other, "open gave no session"});
     if (auto missing = missingFacetOf(*device, **opened); !missing.empty()) {
-      return std::unexpected(DeviceFailure{DeviceProblem::other, "open gave session without " + missing +
-                                                                     ", though identify described one"});
+      return std::unexpected(DeviceFailure{DeviceProblem::other, std::format(
+          "open gave session without {}, though identify described one", missing)});
     }
     *session = opened->release();
     return {};

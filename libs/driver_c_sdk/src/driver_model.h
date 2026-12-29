@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "bitoscope_driver.h"
+#include "ipc_la_acquisition.h"
 
 namespace bitoscope::plugin_c_sdk {
 
@@ -24,6 +25,7 @@ struct LogicAnalyzerRegistration {
   void* session = nullptr;
   bitoscope_prepare_fn prepare = nullptr;
   std::vector<uint64_t> rateCeilingsMilliHz;
+  std::vector<ipc::la::RateGroup> rateGroups;
   std::string rateCeilingReason;
   bitoscope_apply_during_capture_fn applyDuringCapture = nullptr;
   uint32_t silenceLimitMs = 0;

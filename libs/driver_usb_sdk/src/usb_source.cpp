@@ -117,7 +117,7 @@ class UsbSource final : public DeviceSource {
                                     id.product != nullptr ? id.product : ""});
     }
     auto devices = seams_.devices(asked);
-    if (!devices) return std::unexpected("USB devices could not be listed: " + devices.error());
+    if (!devices) return std::unexpected(std::format("USB devices could not be listed: {}", devices.error()));
     std::vector<SourceDevice> out;
     for (const FoundUsbDevice& device : *devices) out.push_back(usbSourceDevice(device, declared_));
     return out;
@@ -125,7 +125,7 @@ class UsbSource final : public DeviceSource {
 
   AvailabilityCheck check(const SourceDevice& device) override {
     const auto usb = plugin::usbLocationOf(device.location);
-    if (!usb) return {Availability::other, "device \"" + device.id + "\" was not found on USB"};
+    if (!usb) return {Availability::other, std::format("device \"{}\" was not found on USB", device.id)};
     return availabilityOf(seams_.check(foundUsbOf(device, *usb)));
   }
 

@@ -32,10 +32,3 @@ struct SquareWaveParams {
   frequencyMilliHz @0 :UInt64;
   dutyPercent @1 :UInt32;
 }
-
-struct SineWaveParams {
-  frequencyMilliHz @0 :UInt64;
-  amplitudeMicrovolts @1 :UInt64;
-  offsetMicrovolts @2 :Int64;
-  phaseMilliDegrees @3 :UInt32;
-}

@@ -4,8 +4,6 @@
 
 #pragma once
 
-// WHY: Callbacks run on the reader thread and must not call stop(): stop() joins that thread.
-
 #include <chrono>
 #include <cstdint>
 #include <expected>
@@ -14,6 +12,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <stop_token>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -40,6 +39,7 @@ std::vector<std::string> driverArguments(std::vector<std::string> modeArguments,
 std::vector<std::string> watchArguments(const DriverConnection& connection);
 
 struct DeviceWatcherEvents {
+  std::function<void(const ipc::DeviceList& list)> onListed;
   std::function<void(const ipc::DeviceInfo& device)> onDeviceAppeared;
   std::function<void(const ipc::DeviceInfo& device)> onDeviceChanged;
   std::function<void(std::string_view deviceId, std::string_view reason)> onDeviceLost;
@@ -51,19 +51,21 @@ class DeviceWatcher {
  public:
   static std::expected<std::unique_ptr<DeviceWatcher>, std::string> start(std::unique_ptr<PluginLink> link,
                                                                           DeviceWatcherEvents events,
-                                                                          std::chrono::milliseconds timeout);
+                                                                          std::chrono::milliseconds timeout,
+                                                                          std::stop_token end = {});
   static std::expected<std::unique_ptr<DeviceWatcher>, std::string> start(const std::filesystem::path& executable,
                                                                           std::string name,
                                                                           StderrLineFn onStderrLine,
                                                                           DeviceWatcherEvents events,
                                                                           std::chrono::milliseconds timeout,
-                                                                          const DriverConnection& connection = {});
+                                                                          const DriverConnection& connection = {},
+                                                                          std::stop_token end = {});
 
   ~DeviceWatcher();
   DeviceWatcher(const DeviceWatcher&) = delete;
   DeviceWatcher& operator=(const DeviceWatcher&) = delete;
 
-  void stop();
+  bool stop();
 
   std::expected<void, std::string> listAgain();
 
@@ -71,14 +73,19 @@ class DeviceWatcher {
 
  private:
   DeviceWatcher(std::unique_ptr<PluginLink> link, DeviceWatcherEvents events, std::vector<ipc::DeviceInfo> devices);
+  struct Ended {
+    WatchEnd end;
+    bool toldByDriver = false;
+  };
   void readLoop();
+  Ended readUntilEnded();
+  Ended brokenOff(std::string_view cause) const;
 
   std::unique_ptr<PluginLink> link_;
   DeviceWatcherEvents events_;
   mutable std::mutex mutex_;
   std::vector<ipc::DeviceInfo> devices_;
   bool stopping_ = false;
-  std::mutex writeMutex_;
   std::thread reader_;
 };
 

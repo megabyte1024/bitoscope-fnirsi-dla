@@ -8,20 +8,6 @@ namespace fnirsi {
 
 namespace detail {
 
-constexpr std::array<uint32_t, 256> makeCrcTable() {
-  std::array<uint32_t, 256> table{};
-  for (uint32_t byte_value = 0; byte_value < 256; ++byte_value) {
-    uint32_t c = byte_value;
-    for (int i = 0; i < 8; ++i) {
-      c = (c & 1) ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
-    }
-    table[byte_value] = c;
-  }
-  return table;
-}
-
-inline constexpr std::array<uint32_t, 256> kCrcTable = makeCrcTable();
-
 constexpr std::string toDecimalString(uint64_t value) {
   if (value == 0) {
     return "0";
@@ -48,14 +34,6 @@ constexpr std::string toDecimalStringSigned(int64_t value) {
 
 }
 
-constexpr uint32_t gCRC32(std::span<const uint8_t> data) {
-  uint32_t crc = 0x00000000;  // WHY: non-standard: the CRC starts at 0, not 0xFFFFFFFF
-  for (uint8_t byte : data) {
-    crc = detail::kCrcTable[(crc ^ byte) & 0xFF] ^ (crc >> 8);
-  }
-  return crc ^ 0xFFFFFFFFu;
-}
-
 constexpr std::array<uint8_t, kDirectCommandSize> buildDirectCommand(
     DirectCommand cmd, std::span<const uint8_t> payload) {
   std::array<uint8_t, kDirectCommandSize> buf{};
@@ -78,7 +56,8 @@ constexpr std::vector<uint8_t> buildFramedCommand(FramedCommand cmd,
   for (uint8_t b : payload) {
     crc_input.push_back(b);
   }
-  const uint32_t crc = gCRC32(crc_input);
+  constexpr uint32_t kFrameCrcStart = 0xFFFF'FFFF;
+  const uint32_t crc = crc32(crc_input, kFrameCrcStart);
 
   std::vector<uint8_t> buf;
   buf.reserve(kFramedLeadingPadding + crc_input.size() + 1 + 4);
@@ -165,19 +144,15 @@ buildParameterSetting(uint64_t sample_rate_hz, int32_t threshold_millivolts,
 }
 
 constexpr std::array<uint8_t, kSimpleTriggerSize> buildSimpleTrigger(
-    uint32_t channel_mask) {
+    uint32_t channel_mask, uint16_t kept_blocks) {
   std::array<uint8_t, kSimpleTriggerSize> p{};
   p[1] = static_cast<uint8_t>(channel_mask & 0xFF);
   p[2] = static_cast<uint8_t>((channel_mask >> 8) & 0xFF);
+  p[4] = static_cast<uint8_t>(kept_blocks & 0xFF);
+  p[5] = static_cast<uint8_t>(kept_blocks >> 8);
+  p[6] = static_cast<uint8_t>((channel_mask >> 16) & 0xFF);
+  p[7] = static_cast<uint8_t>(channel_mask >> 24);
   p[8] = 0x00;
-  return p;
-}
-
-constexpr std::array<uint8_t, kSimpleTriggerSize> buildPackedStart(uint32_t channel_mask) {
-  constexpr size_t kPackedByte = 3;
-  auto p = buildSimpleTrigger(channel_mask);
-  constexpr uint8_t kPackedShortFormLagMask = 0x07;
-  p[kPackedByte] = kPackedShortFormLagMask;
   return p;
 }
 
@@ -202,7 +177,5 @@ constexpr std::array<uint8_t, 9> buildPwmStart(PwmPort port, uint32_t freq_hz,
 constexpr std::array<uint8_t, 1> buildPwmStop(PwmPort port) {
   return {static_cast<uint8_t>(port)};
 }
-
-constexpr std::array<uint8_t, 1> buildPwmStopAll() { return {0x14}; }
 
 }

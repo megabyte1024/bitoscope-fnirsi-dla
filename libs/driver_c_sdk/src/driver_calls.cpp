@@ -5,6 +5,7 @@
 #include "driver_calls.h"
 
 #include <exception>
+#include <format>
 #include <memory>
 #include <utility>
 
@@ -22,10 +23,10 @@ Attempt attempt(DriverCall call, Function&& function) {
     result.status = function(reply);
   } catch (const std::exception& e) {
     result.status = BITOSCOPE_ERROR;
-    reply.message = functionName(call) + " function threw: " + e.what();
+    reply.message = std::format("{} function threw: {}", functionName(call), e.what());
   } catch (...) {
     result.status = BITOSCOPE_ERROR;
-    reply.message = functionName(call) + " function threw";
+    reply.message = std::format("{} function threw", functionName(call));
   }
   result.text = std::move(reply.message);
   return result;

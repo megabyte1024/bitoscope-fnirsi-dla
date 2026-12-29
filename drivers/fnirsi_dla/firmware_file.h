@@ -48,15 +48,4 @@ struct FlashConfirmations {
   bool other_model = false;
 };
 
-enum class FitRefusalKind { kAnalyzerModelUnknown, kUnknownFile, kOtherModel };
-
-struct FitRefusal {
-  FitRefusalKind kind = FitRefusalKind::kUnknownFile;
-  std::string message;
-};
-
-std::expected<void, FitRefusal> checkFirmwareFitsAnalyzer(const FirmwareFile& file, std::string_view file_name,
-                                                         std::optional<FirmwareModel> analyzer,
-                                                         FlashConfirmations confirmed);
-
 }

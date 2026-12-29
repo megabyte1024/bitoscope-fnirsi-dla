@@ -4,6 +4,7 @@
 
 #include "driver_source.h"
 
+#include <format>
 #include <string>
 #include <utility>
 #include <vector>
@@ -28,8 +29,8 @@ class EnumerateSource final : public DeviceSource {
       result = BITOSCOPE_ERROR;
     }
     if (result != BITOSCOPE_OK) {
-      return std::unexpected("driver could not look for its devices (its enumerate function returned " +
-                             std::to_string(result) + ")");
+      return std::unexpected(std::format("driver could not look for its devices (its enumerate function returned {})",
+                                         result));
     }
     return std::move(found.devices);
   }

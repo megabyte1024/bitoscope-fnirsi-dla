@@ -8,11 +8,16 @@
 #include <atomic>
 #include <chrono>
 #include <cstring>
+#include <format>
 #include <limits>
 #include <system_error>
 #include <utility>
 
+#include "numbers_as_text.h"
+
 namespace bitoscope::plugin_ring {
+
+using display_text::withThousands;
 
 namespace {
 
@@ -34,7 +39,7 @@ std::string hexId(uint64_t v) {
   return out;
 }
 
-std::string inQuotes(std::string_view name) { return "\"" + std::string(name) + "\""; }
+std::string inQuotes(std::string_view name) { return std::format("\"{}\"", name); }
 
 std::string encodingName(uint32_t encoding) {
   if (encoding == kRingEncodingChannelMajor) {
@@ -43,7 +48,7 @@ std::string encodingName(uint32_t encoding) {
   if (encoding == kRingEncodingSampleMajor) {
     return "sample-major";
   }
-  return "encoding " + std::to_string(encoding);
+  return std::format("encoding {}", encoding);
 }
 
 RingWriteError writeError(RingWriteErrorKind kind, std::string message) {
@@ -81,12 +86,13 @@ class RingWriter {
                                                                      bulk_ring::Timing timing) {
     auto ring = BulkRing::open(name, std::move(timing));
     if (!ring) {
-      return std::unexpected("cannot write this capture into ring " + inQuotes(name) + ": " + ring.error());
+      return std::unexpected(std::format("cannot write this capture into ring {}: {}", inQuotes(name), ring.error()));
     }
     if (ring->captureId() != capture_id) {
-      return std::unexpected("ring " + inQuotes(name) + " was created for capture " + hexId(ring->captureId()) +
-                             ", but this START is for capture " + hexId(capture_id));
+      return std::unexpected(std::format("ring {} was created for capture {}, but this START is for capture {}",
+                                         inQuotes(name), hexId(ring->captureId()), hexId(capture_id)));
     }
+    ring->removeNames();
     return std::unique_ptr<RingWriter>(new RingWriter(std::move(*ring)));
   }
 
@@ -119,16 +125,16 @@ class RingWriter {
     const auto bytes = capturePayloadBytes(chunk.encoding, chunk.num_channels, chunk.num_samples);
     if (!bytes) {
       return fail(RingWriteErrorKind::BadChunk, chunk.first_sample_index, chunk.num_samples,
-                  "chunk at sample " + std::to_string(chunk.first_sample_index) + " cannot be written: " +
-                      bytes.error(),
+                  std::format("chunk at sample {} cannot be written: {}", withThousands(chunk.first_sample_index),
+                              bytes.error()),
                   "driver's chunk has no valid layout");
     }
     if (*bytes != payload.size()) {
       return fail(RingWriteErrorKind::BadChunk, chunk.first_sample_index, chunk.num_samples,
-                  "chunk at sample " + std::to_string(chunk.first_sample_index) + " carries " +
-                      std::to_string(payload.size()) + " payload bytes, but " +
-                      std::to_string(chunk.num_samples) + " samples of " + std::to_string(chunk.num_channels) +
-                      " channels " + encodingName(chunk.encoding) + " are " + std::to_string(*bytes),
+                  std::format("chunk at sample {} carries {} payload bytes, but {} samples of {} channels {} are {}",
+                              withThousands(chunk.first_sample_index), withThousands(payload.size()),
+                              withThousands(chunk.num_samples), chunk.num_channels, encodingName(chunk.encoding),
+                              withThousands(*bytes)),
                   "driver's chunk size does not match its samples");
     }
     if (chunk.num_samples == 0) {
@@ -137,9 +143,9 @@ class RingWriter {
     const uint64_t per_slot = samplesPerSlot(chunk.encoding, chunk.num_channels, ring_.slotPayloadBytes()).value();
     if (per_slot == 0) {
       return fail(RingWriteErrorKind::BadChunk, chunk.first_sample_index, chunk.num_samples,
-                  "ring " + inQuotes(ring_.name()) + "'s slots of " + std::to_string(ring_.slotPayloadBytes()) +
-                      " bytes cannot hold one " + encodingName(chunk.encoding) + " unit of " +
-                      std::to_string(chunk.num_channels) + " channels",
+                  std::format("ring {}'s slots of {} bytes cannot hold one {} unit of {} channels",
+                              inQuotes(ring_.name()), withThousands(ring_.slotPayloadBytes()),
+                              encodingName(chunk.encoding), chunk.num_channels),
                   "ring's slots are too small for this many channels");
     }
 
@@ -180,7 +186,7 @@ class RingWriter {
     }
     if (chunk.encoding != kRingEncodingChannelRuns) {
       return fail(RingWriteErrorKind::BadChunk, chunk.first_sample_index, chunk.num_samples,
-                  "writeRuns() got " + encodingName(chunk.encoding) + ", not channel runs (5)",
+                  std::format("writeRuns() got {}, not channel runs (5)", encodingName(chunk.encoding)),
                   "driver's run chunk names other encoding");
     }
     return writeRunsAdmitted(chunk, payload, blocking);
@@ -188,21 +194,23 @@ class RingWriter {
 
   std::expected<void, RingWriteError> writeRunsAdmitted(const RingChunk& chunk, std::span<const uint8_t> payload,
                                                         bool blocking) {
-    const std::string where = "channel-runs chunk at sample " + std::to_string(chunk.first_sample_index);
+    const std::string where = std::format("channel-runs chunk at sample {}", withThousands(chunk.first_sample_index));
     if (chunk.num_samples % 8 != 0) {
       return fail(RingWriteErrorKind::BadChunk, chunk.first_sample_index, chunk.num_samples,
-                  where + " holds " + std::to_string(chunk.num_samples) + " samples, not whole bytes",
+                  std::format("{} holds {} samples, not whole bytes", where, withThousands(chunk.num_samples)),
                   "driver's run chunk is not whole bytes");
     }
     std::vector<std::span<const uint8_t>> segments(chunk.num_channels);
     if (auto split = splitChannelRuns(payload, chunk.num_channels, segments); !split) {
       return fail(RingWriteErrorKind::BadChunk, chunk.first_sample_index, chunk.num_samples,
-                  where + " cannot be written: " + split.error(), "driver's run chunk has no valid layout");
+                  std::format("{} cannot be written: {}", where,
+                              split.error()), "driver's run chunk has no valid layout");
     }
     if (payload.size() > ring_.slotPayloadBytes()) {
       return fail(RingWriteErrorKind::BadChunk, chunk.first_sample_index, chunk.num_samples,
-                  where + " of " + std::to_string(payload.size()) + " bytes does not fit slot of " +
-                      std::to_string(ring_.slotPayloadBytes()) + " bytes in ring " + inQuotes(ring_.name()),
+                  std::format("{} of {} bytes does not fit slot of {} bytes in ring {}", where,
+                              withThousands(payload.size()), withThousands(ring_.slotPayloadBytes()),
+                              inQuotes(ring_.name())),
                   "driver's run chunk is larger than slot");
     }
     if (chunk.num_samples == 0) {
@@ -213,8 +221,8 @@ class RingWriter {
       if (cancelled_.load(std::memory_order_acquire)) {
         stopped_ = true;
         return std::unexpected(writeError(RingWriteErrorKind::Stopped,
-                                          "STOP arrived while waiting for free slot in ring " +
-                                              inQuotes(ring_.name()) + "; nothing more is delivered"));
+                                          std::format("STOP arrived while waiting for free slot in ring {}; nothing "
+                                                      "more is delivered", inQuotes(ring_.name()))));
       }
       slot = ring_.acquire(payload.size(), ring_.nowMs() + kWaitSliceMs);
       if (!slot && slot.error().kind == AcquireErrorKind::Timeout) {
@@ -248,9 +256,9 @@ class RingWriter {
     }
     if (max_bytes == 0 || max_bytes > ring_.slotPayloadBytes()) {
       return failSpan(RingWriteErrorKind::BadChunk,
-                      "beginChunk() asked for " + std::to_string(max_bytes) + " bytes; ring " +
-                          inQuotes(ring_.name()) + "'s slots hold 1 to " +
-                          std::to_string(ring_.slotPayloadBytes()),
+                      std::format("beginChunk() asked for {} bytes; ring {}'s slots hold 1 to {}",
+                                  withThousands(max_bytes), inQuotes(ring_.name()),
+                                  withThousands(ring_.slotPayloadBytes())),
                       "driver asked for chunk no slot can hold");
     }
     auto slot = ring_.tryAcquire(max_bytes);
@@ -258,8 +266,8 @@ class RingWriter {
       if (cancelled_.load(std::memory_order_acquire)) {
         stopped_ = true;
         return std::unexpected(writeError(RingWriteErrorKind::Stopped,
-                                          "STOP arrived while waiting for free slot in ring " +
-                                              inQuotes(ring_.name()) + "; nothing more is delivered"));
+                                          std::format("STOP arrived while waiting for free slot in ring {}; nothing "
+                                                      "more is delivered", inQuotes(ring_.name()))));
       }
       slot = ring_.acquire(max_bytes, ring_.nowMs() + kWaitSliceMs);
       if (!slot && slot.error().kind == AcquireErrorKind::Timeout) {
@@ -286,17 +294,16 @@ class RingWriter {
     const auto bytes = capturePayloadBytes(chunk.encoding, chunk.num_channels, chunk.num_samples);
     if (!bytes) {
       return fail(RingWriteErrorKind::BadChunk, chunk.first_sample_index, chunk.num_samples,
-                  "chunk at sample " + std::to_string(chunk.first_sample_index) + " cannot be committed: " +
-                      bytes.error(),
+                  std::format("chunk at sample {} cannot be committed: {}", withThousands(chunk.first_sample_index),
+                              bytes.error()),
                   "driver's chunk has no valid layout");
     }
     if (*bytes != payload_bytes || payload_bytes > *begun_bytes_) {
       return fail(RingWriteErrorKind::BadChunk, chunk.first_sample_index, chunk.num_samples,
-                  "commitChunk() of " + std::to_string(payload_bytes) + " bytes at sample " +
-                      std::to_string(chunk.first_sample_index) + ": " + std::to_string(chunk.num_samples) +
-                      " samples of " + std::to_string(chunk.num_channels) + " channels " +
-                      encodingName(chunk.encoding) + " are " + std::to_string(*bytes) + " bytes, and " +
-                      std::to_string(*begun_bytes_) + " were begun",
+                  std::format("commitChunk() of {} bytes at sample {}: {} samples of {} channels {} are {} bytes, and "
+                              "{} were begun", withThousands(payload_bytes), withThousands(chunk.first_sample_index),
+                              withThousands(chunk.num_samples), chunk.num_channels, encodingName(chunk.encoding),
+                              withThousands(*bytes), withThousands(*begun_bytes_)),
                   "driver's chunk size does not match its samples");
     }
     begun_bytes_.reset();
@@ -344,9 +351,9 @@ class RingWriter {
   std::expected<void, RingWriteError> admit(uint64_t capture_id) const {
     if (capture_id != captureId()) {
       return std::unexpected(writeError(RingWriteErrorKind::WrongCapture,
-                                        "chunk of capture " + hexId(capture_id) + " is not written into ring " +
-                                            inQuotes(ring_.name()) + ", which is capture " +
-                                            hexId(captureId()) + "'s"));
+                                        std::format("chunk of capture {} is not written into ring {}, which is "
+                                                    "capture {}'s", hexId(capture_id), inQuotes(ring_.name()),
+                                                    hexId(captureId()))));
     }
     if (stopped_) {
       return std::unexpected(stoppedError());
@@ -355,8 +362,8 @@ class RingWriter {
   }
 
   RingWriteError stoppedError() const {
-    return writeError(RingWriteErrorKind::Stopped, "delivery into ring " + inQuotes(ring_.name()) +
-                                                       " has ended for this capture; nothing more is delivered");
+    return writeError(RingWriteErrorKind::Stopped, std::format("delivery into ring {} has ended for this capture; "
+                                                               "nothing more is delivered", inQuotes(ring_.name())));
   }
 
   std::unexpected<RingWriteError> fail(RingWriteErrorKind kind, uint64_t at, uint64_t lost, std::string message,
@@ -364,16 +371,17 @@ class RingWriter {
                                        FailureKind failure = FailureKind::Unspecified) {
     stopped_ = true;
     begun_bytes_.reset();
-    (void)ring_.markFailed(at, lost, "ring " + ring_.name() + ": " + std::string(reason), failure);
-    return std::unexpected(writeError(kind, std::move(message) + "; nothing more is delivered for this capture"));
+    (void)ring_.markFailed(at, lost, std::format("ring {}: {}", ring_.name(), reason), failure);
+    return std::unexpected(writeError(kind, std::format("{}; nothing more is delivered for this capture",
+                                                        std::move(message))));
   }
 
   static std::string undelivered(uint64_t at, uint64_t lost) {
     if (lost == 0) {
-      return "no chunk was in hand; nothing from sample " + std::to_string(at) + " on is delivered";
+      return std::format("no chunk was in hand; nothing from sample {} on is delivered", withThousands(at));
     }
-    return "samples " + std::to_string(at) + " to " + std::to_string(at + lost - 1) + " (" + std::to_string(lost) +
-           ") were not delivered";
+    return std::format("samples {} to {} ({}) were not delivered", withThousands(at), withThousands(at + lost - 1),
+                       withThousands(lost));
   }
 
   std::unexpected<RingWriteError> failSpan(RingWriteErrorKind kind, std::string message, std::string_view reason) {
@@ -384,18 +392,21 @@ class RingWriter {
     switch (error.kind) {
       case AcquireErrorKind::Full:
         return fail(RingWriteErrorKind::Overrun, at, lost,
-                    "overrun: " + error.message + " - host fell behind; " + undelivered(at, lost),
+                    std::format("overrun: {} - host fell behind; {}", error.message, undelivered(at, lost)),
                     "every slot is full, host fell behind", FailureKind::RingFull);
       case AcquireErrorKind::ConsumerStale:
-        return fail(RingWriteErrorKind::ConsumerGone, at, lost, error.message + "; " + undelivered(at, lost),
+        return fail(RingWriteErrorKind::ConsumerGone, at, lost, std::format("{}; {}", error.message,
+                                                                            undelivered(at, lost)),
                     "host stopped reading (its heartbeat went stale)", FailureKind::ConsumerStale);
       case AcquireErrorKind::ConsumerInvalid:
-        return fail(RingWriteErrorKind::ConsumerGone, at, lost, error.message + "; " + undelivered(at, lost),
+        return fail(RingWriteErrorKind::ConsumerGone, at, lost, std::format("{}; {}", error.message,
+                                                                            undelivered(at, lost)),
                     "host's read count is not one reader can have");
       case AcquireErrorKind::ConsumerClosed:
         stopped_ = true;
         return std::unexpected(writeError(RingWriteErrorKind::ConsumerGone,
-                                          error.message + "; nothing more is delivered for this capture"));
+                                          std::format("{}; nothing more is delivered for this capture",
+                                                      error.message)));
       case AcquireErrorKind::TooLarge:
         return fail(RingWriteErrorKind::BadChunk, at, lost, error.message, "chunk larger than slot");
       case AcquireErrorKind::ProducerFinished:
@@ -418,7 +429,7 @@ CaptureRing::CaptureRing() = default;
 
 CaptureRing::~CaptureRing() { stopFlushTimer(); }
 
-void CaptureRing::startFlushTimer(uint32_t flush_after_ms) {
+void CaptureRing::tryToStartFlushTimer(uint32_t flush_after_ms) {
   if (flush_after_ms == 0 || flush_timer_.joinable()) {
     return;
   }
@@ -429,7 +440,6 @@ void CaptureRing::startFlushTimer(uint32_t flush_after_ms) {
   try {
     flush_timer_ = std::thread([this, flush_after_ms] { runFlushTimer(flush_after_ms); });
   } catch (const std::system_error&) {
-    // WHY: Without a flush thread a quiet driver's last chunks wait for its next chunk, STOP or a failure: late, never lost.
   }
 }
 
@@ -455,9 +465,9 @@ void CaptureRing::runFlushTimer(uint32_t flush_after_ms) {
     }
     lock.unlock();
     {
-      // WHY: Use try_lock: a driver holding the ring is writing and commits slots itself, so it must never wait for this timer.
       std::unique_lock ring_lock(mutex_, std::try_to_lock);
-      if (ring_lock.owns_lock() && writer_ != nullptr) {
+      const bool write_waits_for_room = !ring_lock.owns_lock();
+      if (!write_waits_for_room && writer_ != nullptr) {
         writer_->flushIfDue();
       }
     }
@@ -492,7 +502,7 @@ std::expected<void, std::string> CaptureRing::beginCapture(std::string_view ring
     std::lock_guard lock(mutex_);
     writer_ = std::move(*opened);
   }
-  startFlushTimer(flush_after_ms);
+  tryToStartFlushTimer(flush_after_ms);
   return {};
 }
 

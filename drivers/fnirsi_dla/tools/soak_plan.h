@@ -34,20 +34,14 @@ inline constexpr std::array<PortSignal, kRigPorts> kDefaultRig = {{
     {5'300'000, 40},
 }};
 
-// WHY: Device PWM period is round(100 MHz / f) ticks of a sampler-locked clock, not rate / f; measured at 500 MHz.
-inline constexpr uint64_t kPwmClockHz = 100'000'000;
+inline constexpr uint64_t kPwmClockHz = 200'000'000;
 
 uint64_t dlaPwmTicks(uint64_t pwm_milli_hz);
 
 std::expected<PwmShape, std::string> dlaPwmShape(uint64_t sample_rate_hz, uint64_t pwm_milli_hz,
                                                    uint32_t duty_percent);
 
-struct PwmChange {
-  uint64_t at_ms = 0;
-  uint32_t port = 0;
-  std::optional<PortSignal> signal;
-  bool operator==(const PwmChange&) const = default;
-};
+inline constexpr uint64_t kSlotMiB = 4;
 
 struct SoakOptions {
   uint64_t rate_hz = 500'000'000;
@@ -63,16 +57,13 @@ struct SoakOptions {
   uint32_t edge_tolerance = 1;
   uint32_t run_tolerance = 2;
   std::optional<std::string> timeline_file;
-  uint32_t off_ports = 0;
-  std::vector<PwmChange> changes;
   bool record_all = false;
   bool help = false;
 
-  uint32_t ringSlots() const { return static_cast<uint32_t>(ring_mib / 4); }
+  uint32_t ringSlots() const { return static_cast<uint32_t>(ring_mib / kSlotMiB); }
   uint32_t channelCount() const;
   uint32_t inputOf(uint32_t stream_channel) const;
   std::optional<uint32_t> streamChannelOf(uint32_t input) const;
-  uint32_t changedPorts() const;
   uint32_t checkedChannels() const;
 };
 

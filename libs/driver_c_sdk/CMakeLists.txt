@@ -2,6 +2,7 @@
 
 add_library(bitoscope_driver_c_sdk STATIC
     src/c_api.cpp
+    src/core_keeper.cpp
     src/cpp_api.cpp
     src/cpp_twins.cpp
     src/device_bytes.cpp

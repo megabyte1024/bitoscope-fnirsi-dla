@@ -6,6 +6,9 @@
 
 #include <algorithm>
 #include <bit>
+#include <format>
+
+#include "dla_model.h"
 
 namespace fnirsi::tools {
 
@@ -25,16 +28,14 @@ void count(RunStats& stats, uint64_t length) {
 std::expected<RunSegmentRecorder, std::string> RunSegmentRecorder::create(uint32_t num_channels,
                                                                           uint32_t stream_channel,
                                                                           uint32_t tolerance) {
-  if (num_channels < 1 || num_channels > 16) {
-    return std::unexpected("stream of " + std::to_string(num_channels) + " channels: 1 to 16");
+  if (num_channels < 1 || num_channels > kMostDlaInputs) {
+    return std::unexpected(std::format("stream of {} channels: 1 to {}", num_channels, kMostDlaInputs));
   }
   if (stream_channel >= num_channels) {
-    return std::unexpected("stream channel " + std::to_string(stream_channel) + " is not in stream of " +
-                           std::to_string(num_channels));
+    return std::unexpected(std::format("stream channel {} is not in stream of {}", stream_channel, num_channels));
   }
   if (tolerance > kMaxTolerance) {
-    return std::unexpected("tolerance of " + std::to_string(tolerance) + " samples: at most " +
-                           std::to_string(kMaxTolerance));
+    return std::unexpected(std::format("tolerance of {} samples: at most {}", tolerance, kMaxTolerance));
   }
   return RunSegmentRecorder(num_channels, stream_channel, tolerance);
 }

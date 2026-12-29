@@ -9,8 +9,7 @@ struct FirmwareUpdateInfo {
   model @1 :Text;
   modelChoices @2 :List(Text);
   fileDescription @3 :Text;
-  imageNames @4 :List(Text);
-  estimatedSeconds @5 :UInt32;
+  estimatedSeconds @4 :UInt32;
 
   enum Running {
     program @0;
@@ -110,6 +109,8 @@ struct FirmwareUpdateFinished {
   message @1 :Text;
   canCapture @2 :Bool;
   attempts @3 :UInt32;
+  deviceId @4 :Text;
+  replugBeforeCapture @5 :Bool;
 
   enum Outcome {
     done @0;

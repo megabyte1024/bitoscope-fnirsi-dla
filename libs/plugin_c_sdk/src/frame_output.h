@@ -45,7 +45,6 @@ class FrameOutput {
   std::string deviceId_;
 };
 
-// WHY: Only one ActiveOutput may hold the slot: a second loop in one process once stole it and hung a test.
 class ActiveOutput {
  public:
   explicit ActiveOutput(FrameOutput& output);

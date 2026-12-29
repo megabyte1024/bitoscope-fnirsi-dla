@@ -4,6 +4,8 @@
 
 #include "work_placement.h"
 
+#include <format>
+
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -28,8 +30,8 @@ std::expected<uint64_t, std::string> hardwareThreadMask(std::span<const uint32_t
   uint64_t mask = 0;
   for (const uint32_t thread : hardware_threads) {
     if (thread > 63) {
-      return std::unexpected("hardware thread " + std::to_string(thread) +
-                             " cannot be named: placement names hardware threads 0 to 63");
+      return std::unexpected(std::format("hardware thread {} cannot be named: placement names hardware threads 0 to 63",
+                                         thread));
     }
     mask |= uint64_t{1} << thread;
   }
@@ -38,7 +40,7 @@ std::expected<uint64_t, std::string> hardwareThreadMask(std::span<const uint32_t
 
 std::string hardwareThreadList(std::span<const uint32_t> hardware_threads) {
   std::string text;
-  for (const uint32_t thread : hardware_threads) text += (text.empty() ? "" : " ") + std::to_string(thread);
+  for (const uint32_t thread : hardware_threads) text += std::format("{}{}", text.empty() ? "" : " ", thread);
   return text;
 }
 
@@ -48,11 +50,11 @@ std::expected<void, std::string> applyToThisThread(const WorkPlacement& placemen
   const auto mask = hardwareThreadMask(placement.hardware_threads);
   if (!mask) return std::unexpected(mask.error());
   if (placement.below_normal_priority && !SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL)) {
-    return std::unexpected("thread priority could not be lowered: error " + std::to_string(GetLastError()));
+    return std::unexpected(std::format("thread priority could not be lowered: error {}", GetLastError()));
   }
   if (*mask != 0 && SetThreadAffinityMask(GetCurrentThread(), static_cast<DWORD_PTR>(*mask)) == 0) {
-    return std::unexpected("thread could not be placed on hardware threads " + hardwareThreadList(placement.hardware_threads) +
-                           ": error " + std::to_string(GetLastError()));
+    return std::unexpected(std::format("thread could not be placed on hardware threads {}: error {}",
+                                       hardwareThreadList(placement.hardware_threads), GetLastError()));
   }
   return {};
 }
@@ -67,10 +69,10 @@ std::expected<void, std::string> applyToThisThread(const WorkPlacement& placemen
     errno = 0;
     const int nice_value = ::getpriority(PRIO_PROCESS, self);
     if (nice_value == -1 && errno != 0) {
-      return std::unexpected(std::string("thread priority could not be read: ") + std::strerror(errno));
+      return std::unexpected(std::format("thread priority could not be read: {}", std::strerror(errno)));
     }
     if (nice_value < kBelowNormalNice && ::setpriority(PRIO_PROCESS, self, kBelowNormalNice) != 0) {
-      return std::unexpected(std::string("thread priority could not be lowered: ") + std::strerror(errno));
+      return std::unexpected(std::format("thread priority could not be lowered: {}", std::strerror(errno)));
     }
   }
   if (*mask != 0) {
@@ -78,8 +80,8 @@ std::expected<void, std::string> applyToThisThread(const WorkPlacement& placemen
     CPU_ZERO(&set);
     for (const uint32_t thread : placement.hardware_threads) CPU_SET(thread, &set);
     if (::sched_setaffinity(0, sizeof set, &set) != 0) {
-      return std::unexpected("thread could not be placed on hardware threads " + hardwareThreadList(placement.hardware_threads) + ": " +
-                             std::strerror(errno));
+      return std::unexpected(std::format("thread could not be placed on hardware threads {}: {}",
+                                         hardwareThreadList(placement.hardware_threads), std::strerror(errno)));
     }
   }
   return {};

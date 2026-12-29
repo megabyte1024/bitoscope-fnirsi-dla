@@ -18,6 +18,7 @@
 #include <utility>
 #include <vector>
 
+#include "deadline.h"
 #include "dla_model.h"
 #include "fnirsi_protocol.h"
 
@@ -28,6 +29,12 @@ struct TransferFailure {
   bool timed_out = false;
   size_t transferred = 0;
   bool halted = false;
+  bool broken = false;
+};
+
+struct CommandFailure {
+  std::string text;
+  bool reply_timed_out = false;
 };
 
 class BulkTransport {
@@ -55,8 +62,8 @@ class CommandLink {
   CommandLink(const CommandLink&) = delete;
   CommandLink& operator=(const CommandLink&) = delete;
 
-  [[nodiscard]] std::expected<void, std::string> sendFramed(FramedCommand cmd,
-                                                            std::span<const uint8_t> payload) {
+  [[nodiscard]] std::expected<void, std::string> sendFramed(FramedCommand cmd, std::span<const uint8_t> payload,
+                                                            const Deadline& deadline) {
     if (auto refused = refusal()) {
       return std::unexpected(std::move(*refused));
     }
@@ -64,35 +71,26 @@ class CommandLink {
     if (auto refused = refusal()) {
       return std::unexpected(std::move(*refused));
     }
-    return writeFramedLocked(cmd, payload);
+    return writeFramedLocked(cmd, payload, deadline);
   }
 
   [[nodiscard]] std::expected<std::vector<uint8_t>, std::string> sendDirect(
-      DirectCommand cmd, std::span<const uint8_t> payload, bool read_reply) {
-    if (auto refused = refusal()) {
-      return std::unexpected(std::move(*refused));
-    }
+      DirectCommand cmd, std::span<const uint8_t> payload, bool read_reply,
+      const Deadline& deadline) {
+    auto exchanged = exchangeDirect(cmd, payload, read_reply, deadline);
+    if (!exchanged) return std::unexpected(std::move(exchanged.error().text));
+    return std::move(*exchanged);
+  }
+
+  [[nodiscard]] std::expected<std::vector<uint8_t>, CommandFailure> askDirect(DirectCommand cmd,
+                                                                              std::span<const uint8_t> payload) {
+    constexpr bool readReply = true;
+    return exchangeDirect(cmd, payload, readReply, Deadline::none());
+  }
+
+  void whileHeld(const std::function<void()>& work) {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (auto refused = refusal()) {
-      return std::unexpected(std::move(*refused));
-    }
-    auto buf = buildDirectCommand(cmd, payload);
-    bool recovered = false;
-    for (;;) {
-      auto sent = writeDirectLocked(cmd, buf, recovered);
-      if (!sent) return std::unexpected(std::move(sent.error()));
-      if (!read_reply) {
-        return std::vector<uint8_t>{};
-      }
-      std::vector<uint8_t> reply(kDirectCommandSize, 0);
-      const auto read = transport_.bulkTransfer(kEndpointCommandIn, reply, 1000);
-      if (!read) {
-        if (changesNoState(cmd) && recoverOnce(recovered, read.error())) continue;
-        return std::unexpected("command reply read failed: " + read.error().text);
-      }
-      reply.resize(*read);
-      return reply;
-    }
+    work();
   }
 
   void recoverCommandEndpoints(std::function<void()> clear_halts) {
@@ -101,28 +99,43 @@ class CommandLink {
   }
 
  private:
-  [[nodiscard]] std::expected<void, std::string> writeDirectLocked(DirectCommand cmd,
-                                                                   std::span<uint8_t> buf, bool& recovered) {
+  static constexpr unsigned kDirectTransferMs = 1000;
+  static constexpr unsigned kFramedTransferMs = 2000;
+  static constexpr const char* kNoTimeMessage = "command not sent: no time left for it";
+
+  static bool leavesTimeForTransfer(const Deadline& deadline) { return deadline.left() >= Deadline::kShortestTransfer; }
+  static bool leavesTimeForExchange(const Deadline& deadline) { return deadline.left() >= Deadline::kShortestExchange; }
+
+  [[nodiscard]] std::expected<void, std::string> writeDirectLocked(DirectCommand cmd, std::span<uint8_t> buf,
+                                                                   bool& recovered, const Deadline& deadline) {
     const int attempts = changesNoState(cmd) ? kQueryWriteAttempts : 1;
     for (int attempt = 1;; ++attempt) {
-      const auto written = transport_.bulkTransfer(kEndpointCommandOut, buf, 1000);
+      const unsigned timeout_ms = deadline.transferTimeoutMs(kDirectTransferMs);
+      const auto written = transport_.bulkTransfer(kEndpointCommandOut, buf, timeout_ms);
       if (written) {
         return {};
       }
       const TransferFailure& failure = written.error();
-      if (recoverOnce(recovered, failure)) continue;
+      const bool time_for_another = leavesTimeForExchange(deadline);
+      if (time_for_another && recoverOnce(recovered, failure, changesNoState(cmd))) continue;
       if (failure.timed_out && write_timeouts_ == WriteTimeoutAnswer::askForReplug) {
-        return std::unexpected(std::format("command write failed: {}; {}", failure.text, kWchReplugAdvice));
+        const bool had_usual_time = timeout_ms == kDirectTransferMs;
+        return std::unexpected(std::format("command write failed: {}{}", failure.text,
+                                           had_usual_time ? std::format("; {}", kWchReplugAdvice) : std::string()));
       }
       if (failure.halted && failure.transferred == 0) {
         return std::unexpected(std::format("command write failed: {}; {}", failure.text, kReplugAdvice));
       }
       if (attempts == 1 || !failure.timed_out || failure.transferred != 0) {
-        return std::unexpected("command write failed: " + failure.text);
+        return std::unexpected(std::format("command write failed: {}", failure.text));
       }
       if (attempt >= attempts) {
         return std::unexpected(
             std::format("command write failed: {} ({} writes, none taken); {}", failure.text, attempts, kReplugAdvice));
+      }
+      if (!time_for_another) {
+        return std::unexpected(std::format("command write failed: {} ({} write{}, none taken)", failure.text, attempt,
+                                           attempt == 1 ? "" : "s"));
       }
       if (note_) {
         note_(std::format("command 0a {:02x} write not taken ({}), sending it again: write {} of {}",
@@ -131,9 +144,46 @@ class CommandLink {
     }
   }
 
-  bool recoverOnce(bool& recovered, const TransferFailure& failure) {
+  [[nodiscard]] std::expected<std::vector<uint8_t>, CommandFailure> exchangeDirect(
+      DirectCommand cmd, std::span<const uint8_t> payload, bool read_reply, const Deadline& deadline) {
+    if (auto refused = refusal()) {
+      return std::unexpected(CommandFailure{std::move(*refused)});
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (auto refused = refusal()) {
+      return std::unexpected(CommandFailure{std::move(*refused)});
+    }
+    if (!leavesTimeForExchange(deadline)) {
+      return std::unexpected(CommandFailure{kNoTimeMessage});
+    }
+    auto buf = buildDirectCommand(cmd, payload);
+    bool recovered = false;
+    for (;;) {
+      auto sent = writeDirectLocked(cmd, buf, recovered, deadline);
+      if (!sent) return std::unexpected(CommandFailure{std::move(sent.error())});
+      if (!read_reply) {
+        return std::vector<uint8_t>{};
+      }
+      std::vector<uint8_t> reply(kDirectCommandSize, 0);
+      auto read = transport_.bulkTransfer(kEndpointCommandIn, reply, deadline.transferTimeoutMs(kDirectTransferMs));
+      constexpr bool mayBeTakenTwice = true;
+      if (!read && changesNoState(cmd) && leavesTimeForExchange(deadline) &&
+          recoverOnce(recovered, read.error(), mayBeTakenTwice)) {
+        continue;
+      }
+      if (!read) {
+        return std::unexpected(
+            CommandFailure{std::format("command reply read failed: {}", read.error().text), read.error().timed_out});
+      }
+      reply.resize(*read);
+      return reply;
+    }
+  }
+
+  bool recoverOnce(bool& recovered, const TransferFailure& failure, bool mayBeTakenTwice) {
     if (!clear_halts_ || recovered) return false;
-    if (!failure.halted && !(failure.timed_out && failure.transferred == 0)) return false;
+    const bool nothing_taken = failure.halted || (failure.timed_out && failure.transferred == 0);
+    if (!nothing_taken && !(failure.broken && mayBeTakenTwice)) return false;
     clear_halts_();
     recovered = true;
     if (note_) note_(std::format("command endpoints cleared after {}, sending command again", failure.text));
@@ -142,19 +192,14 @@ class CommandLink {
 
  public:
 
-  // WHY: shutdown() holds the command lock across teardown so the USB device is never closed under a transfer.
   void shutdown(std::span<const Farewell> farewell, const std::function<void()>& teardown) {
-    // WHY: Publish Closing BEFORE waiting for the lock: a plain mutex could otherwise starve shutdown() behind a
-    // flood of senders.
-    State expected = State::Open;
-    state_.compare_exchange_strong(expected, State::Closing);
-
+    refuseSendersThatWouldKeepLockTaken();
     std::lock_guard<std::mutex> lock(mutex_);
     if (state_.load() == State::Closed) {
       return;
     }
     for (const Farewell& f : farewell) {
-      (void)writeFramedLocked(f.cmd, f.payload);
+      (void)writeFramedLocked(f.cmd, f.payload, Deadline::none());
     }
     state_.store(State::Closed);
     teardown();
@@ -182,6 +227,11 @@ class CommandLink {
            cmd == DirectCommand::kGetDeviceData || cmd == DirectCommand::kGetStreamState;
   }
 
+  void refuseSendersThatWouldKeepLockTaken() {
+    State expected = State::Open;
+    state_.compare_exchange_strong(expected, State::Closing);
+  }
+
   std::optional<std::string> refusal() const {
     switch (state_.load()) {
       case State::Open:
@@ -194,19 +244,25 @@ class CommandLink {
     return std::nullopt;
   }
 
-  std::expected<void, std::string> writeFramedLocked(FramedCommand cmd,
-                                                     std::span<const uint8_t> payload) {
+  std::expected<void, std::string> writeFramedLocked(FramedCommand cmd, std::span<const uint8_t> payload,
+                                                     const Deadline& deadline) {
+    if (!leavesTimeForTransfer(deadline)) return std::unexpected(kNoTimeMessage);
     auto buf = buildFramedCommand(cmd, payload);
     bool recovered = false;
-    auto written = transport_.bulkTransfer(kEndpointCommandOut, buf, 2000);
-    if (!written && recoverOnce(recovered, written.error())) {
-      written = transport_.bulkTransfer(kEndpointCommandOut, buf, 2000);
+    unsigned timeout_ms = deadline.transferTimeoutMs(kFramedTransferMs);
+    auto written = transport_.bulkTransfer(kEndpointCommandOut, buf, timeout_ms);
+    constexpr bool mayBeTakenTwice = false;
+    if (!written && leavesTimeForTransfer(deadline) && recoverOnce(recovered, written.error(), mayBeTakenTwice)) {
+      timeout_ms = deadline.transferTimeoutMs(kFramedTransferMs);
+      written = transport_.bulkTransfer(kEndpointCommandOut, buf, timeout_ms);
     }
     if (!written) {
       if (written.error().timed_out && write_timeouts_ == WriteTimeoutAnswer::askForReplug) {
-        return std::unexpected(std::format("framed command write failed: {}; {}", written.error().text, kWchReplugAdvice));
+        const bool had_usual_time = timeout_ms == kFramedTransferMs;
+        return std::unexpected(std::format("framed command write failed: {}{}", written.error().text,
+                                           had_usual_time ? std::format("; {}", kWchReplugAdvice) : std::string()));
       }
-      return std::unexpected("framed command write failed: " + written.error().text);
+      return std::unexpected(std::format("framed command write failed: {}", written.error().text));
     }
     return {};
   }

@@ -10,6 +10,7 @@
 #include <utility>
 #include <string_view>
 
+#include "dla_model.h"
 #include "fnirsi_protocol.h"
 
 namespace fnirsi {
@@ -35,6 +36,10 @@ constexpr size_t kDescriptorHeaderBytes = 2;
 
 bool isWchExampleProduct(const std::optional<std::string>& product) {
   return product && std::ranges::find(kWchExampleProducts, std::string_view(*product)) != kWchExampleProducts.end();
+}
+
+bool isOpenFirmwareProduct(const std::optional<std::string>& product) {
+  return product && std::ranges::contains(kDlaModels, std::string_view(*product), &DlaModel::open_firmware_usb_product);
 }
 
 bool hasKnownLayout(std::vector<uint8_t> endpoints) {
@@ -100,7 +105,7 @@ std::optional<std::string> usbStringDescriptorText(std::span<const uint8_t> desc
 }
 
 UsbFingerprintKind classifyUsbFingerprint(const UsbFingerprint& seen) {
-  if (seen.manufacturer == kOpenFirmwareUsbManufacturer && seen.product == kOpenFirmwareUsbProduct) {
+  if (seen.manufacturer == kOpenFirmwareUsbManufacturer && isOpenFirmwareProduct(seen.product)) {
     return UsbFingerprintKind::openFirmware;
   }
   if (!hasKnownLayout(seen.bulkEndpoints)) return UsbFingerprintKind::foreign;
@@ -130,12 +135,30 @@ std::vector<uint8_t> bulkEndpointsOfFirstInterface(std::span<const uint8_t> conf
   return endpoints;
 }
 
+namespace {
+
+std::optional<std::string> readUsbSerialNumber(const UsbDescriptorRead& read, uint8_t index,
+                                               std::optional<uint16_t> language) {
+  if (!language) {
+    const auto languages = read(kUsbStringDescriptorType, 0, 0);
+    if (!languages) return std::nullopt;
+    language = firstUsbLanguageId(*languages);
+    if (!language) return std::nullopt;
+  }
+  const auto descriptor = read(kUsbStringDescriptorType, index, *language);
+  if (!descriptor) return std::nullopt;
+  return usbStringDescriptorText(*descriptor);
+}
+
+}
+
 std::expected<UsbFingerprint, std::string> readUsbFingerprint(const UsbDescriptorRead& read) {
   constexpr uint8_t kDeviceDescriptorType = 1;
   constexpr uint8_t kConfigurationDescriptorType = 2;
   constexpr size_t kDeviceDescriptorBytes = 18;
   constexpr size_t kManufacturerIndexAt = 14;
   constexpr size_t kProductIndexAt = 15;
+  constexpr size_t kSerialIndexAt = 16;
   const auto device = read(kDeviceDescriptorType, 0, 0);
   if (!device) return std::unexpected(device.error());
   if (device->size() < kDeviceDescriptorBytes || (*device)[1] != kDeviceDescriptorType) {
@@ -143,11 +166,13 @@ std::expected<UsbFingerprint, std::string> readUsbFingerprint(const UsbDescripto
   }
   const uint8_t manufacturerIndex = (*device)[kManufacturerIndexAt];
   const uint8_t productIndex = (*device)[kProductIndexAt];
+  const uint8_t serialIndex = (*device)[kSerialIndexAt];
   UsbFingerprint seen;
+  std::optional<uint16_t> language;
   if (manufacturerIndex != 0 || productIndex != 0) {
     const auto languages = read(kUsbStringDescriptorType, 0, 0);
     if (!languages) return std::unexpected(languages.error());
-    const std::optional<uint16_t> language = firstUsbLanguageId(*languages);
+    language = firstUsbLanguageId(*languages);
     if (!language) return std::unexpected(std::string("device lists no string language"));
     for (const auto& [index, text] : {std::pair{manufacturerIndex, &seen.manufacturer},
                                       std::pair{productIndex, &seen.product}}) {
@@ -161,6 +186,7 @@ std::expected<UsbFingerprint, std::string> readUsbFingerprint(const UsbDescripto
   const auto configuration = read(kConfigurationDescriptorType, 0, 0);
   if (!configuration) return std::unexpected(configuration.error());
   seen.bulkEndpoints = bulkEndpointsOfFirstInterface(*configuration);
+  if (serialIndex != 0) seen.serialNumber = readUsbSerialNumber(read, serialIndex, language);
   return seen;
 }
 

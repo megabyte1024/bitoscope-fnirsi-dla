@@ -74,7 +74,8 @@ class OwnBootUpdate {
 
   bool installerRan() const;
   static Stopped installerDidNotReturn(std::string_view reason);
-  Stage<void> update(bool entered_from_program);
+  Stage<void> update();
+  FlashResult finishDone() const;
   Stage<void> sendMcuPart();
   Io<void> sendMcuOnce();
   Stage<FpgaWrite> writeFpgaPart();
@@ -121,6 +122,7 @@ class OwnBootUpdate {
   bool mcu_incomplete_ = false;
   bool bootloader_installed_ = false;
   bool fpga_changed_ = false;
+  bool fpga_image_not_loaded_ = false;
   int last_attempt_ = 0;
   std::vector<std::string> done_notes_;
 };

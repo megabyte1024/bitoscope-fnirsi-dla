@@ -43,15 +43,19 @@ class WatchClock {
 
 WatchClock& steadyWatchClock();
 
-using Relist = std::function<std::expected<std::vector<ipc::DeviceInfo>, std::string>()>;
+struct WatchedDevices {
+  std::function<std::expected<std::vector<ipc::DeviceInfo>, std::string>()> look;
+  std::function<std::vector<ipc::DeviceInfo>()> known;
+  std::function<void(std::function<void()> told)> whenAnswered;
+};
 
 struct WatchReport {
   std::string driverName;
   std::string pluginVersion;
 };
 
-int runWatch(ipc::ByteSource& in, FrameOutput& out, std::vector<ipc::DeviceInfo> initial, const Relist& relist,
-             ChangeNotices& notices, WatchTiming timing, const WatchReport& report = {},
+int runWatch(ipc::ByteSource& in, FrameOutput& out, const WatchedDevices& devices, ChangeNotices& notices,
+             WatchTiming timing, const WatchReport& report = {},
              WatchClock& clock = steadyWatchClock());
 
 }

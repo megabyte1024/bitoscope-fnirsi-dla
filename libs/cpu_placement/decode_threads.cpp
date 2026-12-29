@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <format>
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -37,8 +38,8 @@ DecodeThreads decodeThreads(const ProcessorLayout& layout, std::optional<uint32_
   if (asked == 0) {
     out.note = "decode thread count 0 was raised to 1";
   } else if (asked > available) {
-    out.note = "decode thread count " + std::to_string(asked) + " was lowered to " + std::to_string(available) +
-               ": processor has " + std::to_string(available) + " hardware threads";
+    out.note = std::format("decode thread count {} was lowered to {}: processor has {} hardware threads", asked,
+                           available, available);
   }
   for (size_t round = 0; out.hardware_threads.size() < used; ++round) {
     for (const ProcessorCore& core : layout.cores) {
@@ -55,7 +56,7 @@ std::expected<std::vector<uint32_t>, std::string> parseCpuList(std::string_view 
   constexpr uint32_t kHighestCpu = 65535;
   const std::string shown(text.substr(0, text.find_last_not_of(" \t\r\n") + 1));
   const auto refuse = [&shown](std::string_view why) {
-    return std::unexpected("CPU list '" + shown + "' does not read: " + std::string(why));
+    return std::unexpected(std::format("CPU list '{}' does not read: {}", shown, why));
   };
   const auto number = [](std::string_view digits) -> std::optional<uint32_t> {
     uint32_t value = 0;
@@ -74,8 +75,8 @@ std::expected<std::vector<uint32_t>, std::string> parseCpuList(std::string_view 
     const size_t dash = part.find('-');
     const auto first = number(part.substr(0, dash));
     const auto last = dash == std::string_view::npos ? first : number(part.substr(dash + 1));
-    if (!first || !last) return refuse("'" + std::string(part) + "' is not CPU number or range of them");
-    if (*last < *first) return refuse("range '" + std::string(part) + "' runs backwards");
+    if (!first || !last) return refuse(std::format("'{}' is not CPU number or range of them", part));
+    if (*last < *first) return refuse(std::format("range '{}' runs backwards", part));
     for (uint32_t thread = *first; thread <= *last; ++thread) threads.push_back(thread);
     if (comma == std::string_view::npos) break;
     rest.remove_prefix(comma + 1);
@@ -105,7 +106,7 @@ void sortCores(ProcessorLayout& layout) {
 
 std::expected<ProcessorLayout, std::string> readProcessorLayout() {
   const auto failed = [](DWORD error) {
-    return std::unexpected("processor's cores could not be read (error " + std::to_string(error) + ")");
+    return std::unexpected(std::format("processor's cores could not be read (error {})", error));
   };
   DWORD bytes = 0;
   if (GetLogicalProcessorInformationEx(RelationProcessorCore, nullptr, &bytes) || GetLastError() != ERROR_INSUFFICIENT_BUFFER) {
@@ -155,12 +156,12 @@ std::expected<ProcessorLayout, std::string> readProcessorLayout() {
     std::string text;
     if (!file || !std::getline(file, text)) continue;
     auto siblings = parseCpuList(text);
-    if (!siblings) return std::unexpected(name + "'s " + siblings.error());
+    if (!siblings) return std::unexpected(std::format("{}'s {}", name, siblings.error()));
     const uint32_t first = siblings->front();
     by_first_thread.try_emplace(first, ProcessorCore{std::move(*siblings)});
   }
-  if (error) return std::unexpected(cpus.string() + " could not be read: " + error.message());
-  if (by_first_thread.empty()) return std::unexpected("no core was found under " + cpus.string());
+  if (error) return std::unexpected(std::format("{} could not be read: {}", cpus.string(), error.message()));
+  if (by_first_thread.empty()) return std::unexpected(std::format("no core was found under {}", cpus.string()));
   ProcessorLayout layout;
   for (auto& [first, core] : by_first_thread) {
     if (core.hardware_threads.back() > 63) return std::unexpected(std::string(kTooManyThreads));

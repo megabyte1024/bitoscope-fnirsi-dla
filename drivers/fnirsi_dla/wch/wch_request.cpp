@@ -33,6 +33,7 @@ constexpr uint32_t kErrorFileNotFound = 2;
 constexpr uint32_t kErrorSharingViolation = 32;
 constexpr uint32_t kErrorGeneralFailure = 31;
 constexpr uint32_t kErrorSemaphoreTimeout = 121;
+constexpr uint32_t kErrorNoSuchDevice = 433;
 constexpr uint32_t kErrorOperationAborted = 995;
 constexpr uint32_t kErrorDeviceNotConnected = 1167;
 constexpr uint32_t kErrorTimeout = 1460;
@@ -170,6 +171,7 @@ TransferStatus wchTransferStatusOf(uint32_t windowsError) {
     case kErrorOperationAborted:
       return TransferStatus::cancelled;
     case kErrorFileNotFound:
+    case kErrorNoSuchDevice:
     case kErrorDeviceNotConnected:
       return TransferStatus::noDevice;
     default:
@@ -184,7 +186,10 @@ UsbCallKind wchCallKindOf(uint32_t windowsError) {
     case kErrorSemaphoreTimeout:
     case kErrorTimeout:
       return UsbCallKind::timeout;
+    case kErrorGeneralFailure:
+      return UsbCallKind::halted;
     case kErrorFileNotFound:
+    case kErrorNoSuchDevice:
     case kErrorDeviceNotConnected:
       return UsbCallKind::noDevice;
     case kErrorSharingViolation:

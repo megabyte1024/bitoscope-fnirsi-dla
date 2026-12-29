@@ -8,27 +8,16 @@
 #include <array>
 #include <format>
 
-#include "number_text.h"
+#include "crc32.h"
+#include "numbers_as_text.h"
 
 namespace fnirsi {
 
 namespace {
 
+using bitoscope::display_text::withThousands;
+
 constexpr std::string_view kOwnFirmwareMark = "megabyte";
-constexpr std::string_view kFpgaImageMark = "megabyte DLA16 FPGA";
-constexpr uint32_t kCrcPolynomial = 0xEDB88320u;
-
-constexpr std::array<uint32_t, 256> makeCrcTable() {
-  std::array<uint32_t, 256> table{};
-  for (uint32_t i = 0; i < table.size(); ++i) {
-    uint32_t value = i;
-    for (int bit = 0; bit < 8; ++bit) value = (value >> 1) ^ (kCrcPolynomial & (0u - (value & 1u)));
-    table[i] = value;
-  }
-  return table;
-}
-
-constexpr std::array<uint32_t, 256> kCrcTable = makeCrcTable();
 
 struct KnownFpga {
   uint32_t crc;
@@ -38,6 +27,16 @@ struct KnownFpga {
 constexpr std::array kKnownFpga{
     KnownFpga{kFpgaCrc16Channels, FirmwareModel::k16Channels},
     KnownFpga{kFpgaCrc32Channels, FirmwareModel::k32Channels},
+};
+
+struct FpgaImageMark {
+  std::string_view text;
+  FirmwareModel model;
+};
+
+constexpr std::array kFpgaImageMarks{
+    FpgaImageMark{"megabyte DLA16 FPGA", FirmwareModel::k16Channels},
+    FpgaImageMark{"megabyte DLA32 FPGA", FirmwareModel::k32Channels},
 };
 
 std::string_view channelsOf(FirmwareModel model) {
@@ -59,18 +58,12 @@ bool holdsText(std::span<const uint8_t> image, std::string_view text) {
 std::optional<FirmwareModel> identifiedModel(const FirmwareParts& parts) {
   if (parts.fpga) {
     if (const auto model = knownFpgaModel(parts.fpga_crc)) return model;
-    if (parts.marked_fpga) return FirmwareModel::k16Channels;
+    if (parts.marked_model) return parts.marked_model;
   }
   if (parts.layout == FileLayout::kContainer) return knownFirmwareModel(parts.sha256);
   return std::nullopt;
 }
 
-}
-
-uint32_t crc32Of(std::span<const uint8_t> data, uint32_t crc_in) {
-  uint32_t value = ~crc_in;
-  for (const uint8_t byte : data) value = kCrcTable[(value ^ byte) & 0xFFu] ^ (value >> 8);
-  return ~value;
 }
 
 std::optional<FirmwareModel> knownFpgaModel(uint32_t crc) {
@@ -82,7 +75,12 @@ std::optional<FirmwareModel> knownFpgaModel(uint32_t crc) {
 
 bool holdsOwnFirmwareMark(std::span<const uint8_t> mcu_image) { return holdsText(mcu_image, kOwnFirmwareMark); }
 
-bool holdsFpgaImageMark(std::span<const uint8_t> fpga_image) { return holdsText(fpga_image, kFpgaImageMark); }
+std::optional<FirmwareModel> markedFpgaModel(std::span<const uint8_t> fpga_image) {
+  for (const FpgaImageMark& mark : kFpgaImageMarks) {
+    if (holdsText(fpga_image, mark.text)) return mark.model;
+  }
+  return std::nullopt;
+}
 
 bool holdsBootloaderInstallerMark(std::span<const uint8_t> mcu_image) {
   return holdsText(mcu_image, kBootloaderInstallerMark);
@@ -96,11 +94,11 @@ std::expected<FirmwareParts, std::string> splitFirmwareFile(std::span<const uint
     parts.layout = FileLayout::kContainer;
     parts.mcu = container->mcu;
     parts.fpga = container->fpga;
-    parts.fpga_crc = crc32Of(imageBytes(file, container->fpga));
-    parts.marked_fpga = holdsFpgaImageMark(imageBytes(file, container->fpga));
+    parts.fpga_crc = crc32(imageBytes(file, container->fpga));
+    parts.marked_model = markedFpgaModel(imageBytes(file, container->fpga));
     return parts;
   }
-  parts.fpga_crc = crc32Of(file);
+  parts.fpga_crc = crc32(file);
   if (knownFpgaModel(parts.fpga_crc)) {
     parts.layout = FileLayout::kFpgaImage;
     parts.fpga = wholeFileAs(kRawFpgaWireName, file.size());
@@ -114,7 +112,7 @@ std::expected<FirmwareParts, std::string> splitFirmwareFile(std::span<const uint
   if (file.size() > kMaxMcuImageBytes && file.size() <= kMaxFpgaImageBytes) {
     parts.layout = FileLayout::kFpgaImage;
     parts.fpga = wholeFileAs(kRawFpgaWireName, file.size());
-    parts.marked_fpga = holdsFpgaImageMark(file);
+    parts.marked_model = markedFpgaModel(file);
     return parts;
   }
   return std::unexpected(std::format(
@@ -129,7 +127,8 @@ PartsVerdict judgeFirmwareParts(const FirmwareParts& parts, std::span<const uint
   const std::optional<FirmwareModel> hinted = identified ? identified : firmwareModelHintOf(file_name);
   if (!analyzer) {
     return refusal(hinted, PartsRefusalKind::kAnalyzerModelUnknown,
-                   "Analyzer is in update mode and cannot report its model. Choose its number of channels: 16 or 32.");
+                   "Analyzer is in update mode and cannot report its model. Choose DL16 (16 channels) or DL32 (32 "
+                   "channels).");
   }
   if (identified && *identified != *analyzer) {
     const std::string what = parts.fpga && knownFpgaModel(parts.fpga_crc)
@@ -138,10 +137,10 @@ PartsVerdict judgeFirmwareParts(const FirmwareParts& parts, std::span<const uint
                                  : std::format("This firmware file is for {} analyzers", channelsOf(*identified));
     return refusal(identified, PartsRefusalKind::kUnusable,
                    std::format("{}; your analyzer is {} model. bitoscope does not install it: it can damage your "
-                               "analyzer.",
+                               "analyzer",
                                what, channelsOf(*analyzer)));
   }
-  const bool fpgaKnown = !parts.fpga || parts.marked_fpga || knownFpgaModel(parts.fpga_crc).has_value();
+  const bool fpgaKnown = !parts.fpga || parts.marked_model || knownFpgaModel(parts.fpga_crc).has_value();
   const bool mcuKnown = !parts.mcu || (parts.layout == FileLayout::kContainer && knownFirmwareModel(parts.sha256)) ||
                         holdsOwnFirmwareMark(imageBytes(file, *parts.mcu));
   if (fpgaKnown && mcuKnown) return PartsVerdict{identified, {}};

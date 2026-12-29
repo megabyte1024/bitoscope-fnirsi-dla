@@ -38,7 +38,14 @@ struct FacetInfo {
   bool operator==(const FacetInfo&) const = default;
 };
 
-enum class UnavailableReason : uint16_t { none = 0, busy = 1, noPermission = 2, firmwareLoading = 3, other = 4 };
+enum class UnavailableReason : uint16_t {
+  none = 0,
+  busy = 1,
+  noPermission = 2,
+  firmwareLoading = 3,
+  other = 4,
+  noAnswerYet = 5,
+};
 
 struct DeviceInfo {
   std::string id;
@@ -111,7 +118,6 @@ enum class LogLevel : uint16_t { unspecified = 0, debug = 1, info = 2, warning =
 struct LogEvent {
   LogLevel level = LogLevel::unspecified;
   std::string message;
-  int64_t timestampNs = 0;
   std::string source;
   bool operator==(const LogEvent&) const = default;
 };
@@ -137,7 +143,6 @@ struct DeviceDetached {
 
 struct Refusal {
   std::string message;
-  uint16_t unknownMember = 0;
   bool operator==(const Refusal&) const = default;
 };
 

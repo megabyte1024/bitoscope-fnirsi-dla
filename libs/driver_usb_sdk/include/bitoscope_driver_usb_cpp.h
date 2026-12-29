@@ -11,6 +11,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -19,7 +20,6 @@
 
 namespace bitoscope::plugin {
 
-// IMPLEMENT: Where a USB device was found: bitoscope_usb_location's fields.
 struct UsbLocation {
   uint16_t vendorId = 0;
   uint16_t productId = 0;
@@ -34,7 +34,13 @@ Location toLocation(const UsbLocation& location);
 
 std::optional<UsbLocation> usbLocationOf(const Location& location);
 
-// IMPLEMENT: The link speed of a USB device (BITOSCOPE_USB_SPEED_...).
+struct UsbNames {
+  std::string manufacturer;
+  std::string product;
+};
+
+std::expected<UsbNames, DeviceFailure> usbNamesOf(const FoundDevice& device);
+
 enum class UsbSpeed : int {
   unknown = BITOSCOPE_USB_SPEED_UNKNOWN,
   low = BITOSCOPE_USB_SPEED_LOW,
@@ -44,7 +50,12 @@ enum class UsbSpeed : int {
   superPlus = BITOSCOPE_USB_SPEED_SUPER_PLUS,
 };
 
-// IMPLEMENT: A control transfer's setup: bit 7 of requestType set reads from the device.
+enum class UsbString : int {
+  manufacturer = BITOSCOPE_USB_STRING_MANUFACTURER,
+  product = BITOSCOPE_USB_STRING_PRODUCT,
+  serialNumber = BITOSCOPE_USB_STRING_SERIAL_NUMBER,
+};
+
 struct UsbSetup {
   uint8_t requestType = 0;
   uint8_t request = 0;
@@ -52,8 +63,6 @@ struct UsbSetup {
   uint16_t index = 0;
 };
 
-// IMPLEMENT: Why a transfer failed: status BITOSCOPE_USB_TIMEOUT, BITOSCOPE_DEVICE_GONE or BITOSCOPE_ERROR; the
-// text names the cause; transferred: bytes that went through before it.
 struct UsbError {
   int status = BITOSCOPE_ERROR;
   std::string text;
@@ -75,6 +84,7 @@ class UsbDevice {
   void close();
   bool isOpen() const { return device_ != nullptr; }
   UsbSpeed speed() const;
+  std::expected<std::string, UsbError> string(UsbString which);
   std::expected<size_t, UsbError> bulkOut(uint8_t endpoint, std::span<const uint8_t> data, uint32_t timeoutMs);
   std::expected<size_t, UsbError> bulkIn(uint8_t endpoint, std::span<uint8_t> data, uint32_t timeoutMs);
   std::expected<size_t, UsbError> control(const UsbSetup& setup, std::span<uint8_t> data, uint32_t timeoutMs);
@@ -88,18 +98,38 @@ class UsbDevice {
   bitoscope_usb_device* device_ = nullptr;
 };
 
+// IMPLEMENT: Why resume failed: refused, your device no longer holds the block (the capture fails, saying why); not
+// refused, the request did not get through (the stream mends again).
+struct UsbResumeFailure {
+  bool refused = false;
+  std::string why;
+};
+
+// IMPLEMENT: For a device that sends again from any block it still holds: bitoscope_usb_resend's fields of the same
+// names (bitoscope_driver_usb.h), the functions as std::function's.
+struct UsbResend {
+  uint32_t blockBytes = 0;
+  uint64_t memoryBytes = 0;
+  std::function<bool(std::span<const uint8_t> block, uint64_t number)> check;
+  std::function<std::expected<void, UsbResumeFailure>(uint64_t block)> resume;
+  // IMPLEMENT: returns the bytes your device keeps; an error fails the capture with it as the reason.
+  std::function<std::expected<uint64_t, std::string>(uint64_t postedBytes)> keepSent;
+  // IMPLEMENT: optional: reopen your device into the UsbDevice the stream's `device` points to, then true; false: not
+  // back yet; an error fails the capture with it as the reason.
+  std::function<std::expected<bool, std::string>()> reopen;
+  // IMPLEMENT: optional, as bitoscope_usb_mended_fn: why the stream broke and how long it was down.
+  std::function<void(std::string_view cause, uint64_t downMs)> mended;
+  std::vector<uint8_t> clearEndpoints;
+};
+
 // IMPLEMENT: How streamUsb() streams your device's bulk IN endpoint into the sink: bitoscope_usb_stream's fields of
 // the same names (bitoscope_driver_usb.h), with `user` gone: the functions are std::function's.
 struct UsbStream {
   UsbDevice* device = nullptr;  // IMPLEMENT: required: your device, as UsbDevice::open() gave it
   uint8_t endpoint = 0;
-  // IMPLEMENT: started and convert: an error fails the capture with it as the reason; stop: an error is logged as
-  // a warning. convert's `samples` has room for exactly the units in `deviceBytes`.
+  // IMPLEMENT: started: an error fails the capture with it as the reason; stop: an error is logged as a warning.
   std::function<std::expected<void, std::string>()> started;
   std::function<std::expected<void, std::string>()> stop;
-  // IMPLEMENT: optional, as bitoscope_usb_halted_fn: the bytes at the start of the halted transfer that are good,
-  // from your device's own count; an error fails the capture as without it (logged as a warning).
-  std::function<std::expected<uint64_t, std::string>(uint64_t receivedBytes)> halted;
   // IMPLEMENT: optional, as bitoscope_usb_stalled_fn: why your device stopped sending, if it knows; empty: nothing.
   std::function<std::string()> stalled;
   bool drain = false;
@@ -107,20 +137,14 @@ struct UsbStream {
   // IMPLEMENT: optional, as bitoscope_usb_stream.wait_for_room: wait for ring room instead of failing.
   bool waitForRoom = false;
   uint64_t prerollSamples = 0;
-  uint32_t transferBytes = 0;
-  uint32_t transfers = 0;
   uint64_t lagLimitBytes = 0;
-  std::function<std::expected<void, std::string>(std::span<const uint8_t> deviceBytes, std::span<uint8_t> samples)>
-      convert;
-  uint32_t unitBytes = 0;
-  uint32_t unitSamples = 0;
   std::string deviceName;
   // IMPLEMENT: optional, as bitoscope_usb_deliver_fn: every endpoint byte in order; true: go on, false: capture over;
   // an error fails the capture with it as the reason.
   std::function<std::expected<bool, std::string>(std::span<const uint8_t> bytes)> deliver;
-  // IMPLEMENT: optional, as bitoscope_usb_stream.link_bytes_per_second: with deliver, your link's most bytes per
-  // second; automatic transfers then hold about 1 ms of it.
-  uint64_t linkBytesPerSecond = 0;
+  std::optional<UsbResend> resend;  // IMPLEMENT: optional, as bitoscope_usb_stream.resend
+  bool keepCoreAwake = false;  // IMPLEMENT: optional, as bitoscope_usb_stream.keep_core_awake
+  bool stopWhileReading = false;  // IMPLEMENT: optional, as bitoscope_usb_stream.stop_while_reading
 };
 
 void streamUsb(Sink& sink, const UsbStream& stream);

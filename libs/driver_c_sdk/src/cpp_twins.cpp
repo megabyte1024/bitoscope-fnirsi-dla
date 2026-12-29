@@ -6,6 +6,7 @@
 
 #include <exception>
 #include <expected>
+#include <format>
 #include <span>
 #include <string_view>
 #include <utility>
@@ -27,11 +28,13 @@ std::expected<void, std::string> collect(const std::vector<PropertyNode>& nodes,
       continue;
     }
     const auto& group = std::get<plugin::PropertyGroup>(node.node);
-    if (group.name.empty()) return std::unexpected("group has empty name" + (path.empty() ? "" : " (in \"" + path + "\")"));
+    if (group.name.empty()) return std::unexpected(std::format("group has empty name{}",
+                                                               path.empty() ? "" : std::format(" (in \"{}\")", path)));
     if (group.name.find('/') != std::string::npos) {
-      return std::unexpected("group \"" + group.name + "\": group name cannot hold '/'");
+      return std::unexpected(std::format("group \"{}\": group name cannot hold '/'", group.name));
     }
-    if (auto inner = collect(group.nodes, path.empty() ? group.name : path + "/" + group.name, out); !inner) return inner;
+    const std::string inside = path.empty() ? group.name : std::format("{}/{}", path, group.name);
+    if (auto inner = collect(group.nodes, inside, out); !inner) return inner;
   }
   return {};
 }
@@ -90,9 +93,9 @@ int refusedOrApplied(bitoscope_reply* reply, std::string_view function, Apply&& 
     if (applied) return BITOSCOPE_OK;
     refusal = std::move(applied.error());
   } catch (const std::exception& e) {
-    refusal.reason = std::string(function) + " threw: " + e.what();
+    refusal.reason = std::format("{} threw: {}", function, e.what());
   } catch (...) {
-    refusal.reason = std::string(function) + " threw";
+    refusal.reason = std::format("{} threw", function);
   }
   (void)bitoscope_reply_message(reply, refusal.reason.c_str());
   if (!refusal.propertyId.empty()) (void)bitoscope_reply_refused_property(reply, refusal.propertyId.c_str());
@@ -115,7 +118,7 @@ void captureTrampoline(void* session, const bitoscope_capture* capture, bitoscop
     auto captured = analyzerOf(session).capture(cppCapture(*capture), s);
     if (!captured) s.fail(captured.error());
   } catch (const std::exception& e) {
-    s.fail(std::string("capture threw: ") + e.what());
+    s.fail(std::format("capture threw: {}", e.what()));
   } catch (...) {
     s.fail("capture threw");
   }
@@ -129,7 +132,7 @@ int prepareTrampoline(void* session, const bitoscope_capture* capture, bitoscope
     if (prepared) return BITOSCOPE_OK;
     reason = std::move(prepared.error());
   } catch (const std::exception& e) {
-    reason = std::string("prepare threw: ") + e.what();
+    reason = std::format("prepare threw: {}", e.what());
   } catch (...) {
     reason = "prepare threw";
   }
@@ -156,7 +159,7 @@ int generatorTrampoline(bitoscope_reply* reply, Command&& command) {
       message = std::move(answer.error());
     }
   } catch (const std::exception& e) {
-    message = std::string("signal generator threw: ") + e.what();
+    message = std::format("signal generator threw: {}", e.what());
   } catch (...) {
     message = "signal generator threw";
   }
@@ -184,13 +187,8 @@ CProperties::CProperties(const std::vector<PropertyNode>& tree) {
     error_ = ok.error();
     return;
   }
-  // WHY: c_ points into entries_' strings and arrays: size entries_ once here and never grow it afterwards.
-  entries_.resize(collected.size());
-  c_.reserve(collected.size());
-  for (size_t i = 0; i < collected.size(); ++i) {
-    Entry& e = entries_[i];
-    e.source = collected[i].first;
-    e.group = std::move(collected[i].second);
+  for (auto& [source, group] : collected) {
+    Entry& e = entries_that_stay_in_place_.emplace_back(Entry{source, std::move(group), {}});
     c_.push_back(cProperty(*e.source, e.group, e.names));
   }
 }
@@ -199,6 +197,7 @@ CLogicAnalyzer::CLogicAnalyzer(const plugin::LogicAnalyzerInfo& info) : properti
   for (const plugin::ChannelPreset& p : info.channelPresets) {
     presets_.push_back({p.channel, p.name.c_str(), p.colorId.c_str()});
   }
+  for (const plugin::RateGroup& g : info.rateGroups) rate_groups_.push_back({g.channelMask, g.rateCeilingMilliHz});
   c_.num_channels = info.numChannels;
   c_.sample_rates_milli_hz = info.sampleRatesMilliHz.empty() ? nullptr : info.sampleRatesMilliHz.data();
   c_.num_sample_rates = info.sampleRatesMilliHz.size();
@@ -216,6 +215,8 @@ CLogicAnalyzer::CLogicAnalyzer(const plugin::LogicAnalyzerInfo& info) : properti
   c_.properties = properties_.data();
   c_.num_properties = properties_.size();
   c_.silence_limit_ms = info.silenceLimitMs;
+  c_.rate_groups = rate_groups_.empty() ? nullptr : rate_groups_.data();
+  c_.num_rate_groups = rate_groups_.size();
 }
 
 CSignalGenerator::CSignalGenerator(const plugin::SignalGeneratorInfo& info) : properties_(info.properties) {

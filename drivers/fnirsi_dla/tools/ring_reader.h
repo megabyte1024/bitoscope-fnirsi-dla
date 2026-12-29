@@ -64,7 +64,7 @@ class RingReader {
   std::atomic<bool> failed_{false};
   std::atomic<bool> stop_{false};
   std::atomic<uint64_t> peak_{0};
-  std::thread thread_;  // WHY: thread_ is declared last so everything it uses exists before it starts.
+  std::thread thread_;
 };
 
 }

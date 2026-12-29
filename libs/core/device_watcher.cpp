@@ -6,35 +6,39 @@
 
 #include <algorithm>
 #include <condition_variable>
-#include <optional>
+#include <format>
+#include <new>
 #include <utility>
 #include <variant>
 
 #include "ipc_frame.h"
+#include "memory_exhausted.h"
+#include "plugin_connection.h"
+#include "wait_guard.h"
 
 namespace bitoscope::host {
 
 namespace {
 
 constexpr std::chrono::milliseconds kStopGrace{2000};
-
-std::string exitText(PluginLink& link) {
-  const auto code = link.waitForExit(std::chrono::milliseconds(2000));
-  return code ? "exited (code " + std::to_string(*code) + ")" : "ended its output";
-}
+constexpr std::chrono::milliseconds kListAgainLimit{5000};
 
 std::expected<ipc::DeviceList, std::string> readFirstList(PluginLink& link, ipc::FrameReader& reader) {
   const std::string& who = link.name();
   auto frame = reader.next();
-  if (!frame) return std::unexpected(who + ": --watch output broke off: " + frame.error().message);
-  if (!frame->has_value()) return std::unexpected(who + ": --watch wrote no device list; driver " + exitText(link));
+  if (!frame) return std::unexpected(brokenOffText(link, "--watch", frame.error()));
+  if (!frame->has_value()) return std::unexpected(std::format("{}: --watch wrote no device list; driver {}", who,
+                                                              endingText(link)));
   auto envelope = ipc::decodeEnvelope(**frame);
   if (!envelope) {
-    return std::unexpected(who + ": protocol error: its --watch output does not decode (" + envelope.error().message + ")");
+    return std::unexpected(std::format("{}: protocol error: its --watch output does not decode ({})", who,
+                                       envelope.error().message));
   }
   auto* list = std::get_if<ipc::DeviceList>(&envelope->body);
-  if (list == nullptr) return std::unexpected(who + ": protocol error: --watch did not start with device list");
-  if (!list->supportsWatch) return std::unexpected(who + ": driver cannot watch for devices (its device list says so)");
+  if (list == nullptr) return std::unexpected(std::format("{}: protocol error: --watch did not start with device list",
+                                                          who));
+  if (!list->supportsWatch) return std::unexpected(std::format("{}: driver cannot watch for devices (its device list "
+                                                               "says so)", who));
   return std::move(*list);
 }
 
@@ -58,18 +62,20 @@ std::vector<std::string> driverArguments(std::vector<std::string> modeArguments,
 
 std::expected<std::unique_ptr<DeviceWatcher>, std::string> DeviceWatcher::start(std::unique_ptr<PluginLink> link,
                                                                                  DeviceWatcherEvents events,
-                                                                                 std::chrono::milliseconds timeout) {
+                                                                                 std::chrono::milliseconds timeout,
+                                                                                 std::stop_token end) {
+  wait_guard::mayWait("DeviceWatcher::start");
   std::mutex mutex;
-  std::condition_variable cv;
+  std::condition_variable_any cv;
   bool finished = false;
   bool timedOut = false;
   PluginLink& l = *link;
   std::thread watchdog([&] {
     std::unique_lock lock(mutex);
-    if (!cv.wait_for(lock, timeout, [&] { return finished; })) {
+    if (!cv.wait_for(lock, end, timeout, [&] { return finished; })) {
       timedOut = true;
       lock.unlock();
-      l.shutdown(std::chrono::milliseconds(0));
+      l.shutdown(end.stop_requested() ? kStopGrace : std::chrono::milliseconds(0));
     }
   });
   ipc::FrameReader reader(link->fromPlugin());
@@ -82,16 +88,14 @@ std::expected<std::unique_ptr<DeviceWatcher>, std::string> DeviceWatcher::start(
   watchdog.join();
 
   if (timedOut) {
-    return std::unexpected(link->name() + ": --watch wrote no device list within " + std::to_string(timeout.count()) +
-                           " ms; it was ended");
+    return std::unexpected(std::format("{}: --watch wrote no device list within {}; it was ended", link->name(),
+                                       waitedText(timeout)));
   }
   if (!first) {
     link->shutdown(kStopGrace);
     return std::unexpected(first.error());
   }
-  if (events.onDeviceAppeared) {
-    for (const ipc::DeviceInfo& device : first->devices) events.onDeviceAppeared(device);
-  }
+  if (events.onListed) events.onListed(*first);
   std::unique_ptr<DeviceWatcher> watcher(new DeviceWatcher(std::move(link), std::move(events), std::move(first->devices)));
   watcher->reader_ = std::thread([w = watcher.get()] { w->readLoop(); });
   return watcher;
@@ -102,11 +106,12 @@ std::expected<std::unique_ptr<DeviceWatcher>, std::string> DeviceWatcher::start(
                                                                                  StderrLineFn onStderrLine,
                                                                                  DeviceWatcherEvents events,
                                                                                  std::chrono::milliseconds timeout,
-                                                                                 const DriverConnection& connection) {
+                                                                                 const DriverConnection& connection,
+                                                                                 std::stop_token end) {
   auto started = PluginProcess::start(
       PluginProcessOptions{executable, watchArguments(connection), std::move(name), std::move(onStderrLine)});
   if (!started) return std::unexpected(started.error());
-  return start(std::unique_ptr<PluginLink>(std::move(*started)), std::move(events), timeout);
+  return start(std::unique_ptr<PluginLink>(std::move(*started)), std::move(events), timeout, std::move(end));
 }
 
 DeviceWatcher::DeviceWatcher(std::unique_ptr<PluginLink> link, DeviceWatcherEvents events,
@@ -115,27 +120,29 @@ DeviceWatcher::DeviceWatcher(std::unique_ptr<PluginLink> link, DeviceWatcherEven
 
 DeviceWatcher::~DeviceWatcher() { stop(); }
 
-void DeviceWatcher::stop() {
+bool DeviceWatcher::stop() {
   {
     std::lock_guard lock(mutex_);
-    if (stopping_) return;
+    if (stopping_) return false;
     stopping_ = true;
   }
-  link_->shutdown(kStopGrace);
+  wait_guard::mayWait("DeviceWatcher::stop");
+  const bool ended = link_->shutdown(kStopGrace);
   if (reader_.joinable()) reader_.join();
+  return ended;
 }
 
 std::expected<void, std::string> DeviceWatcher::listAgain() {
   auto bytes = ipc::encodeEnvelope(ipc::Envelope{0, ipc::ListAgain{}});
-  if (!bytes) return std::unexpected(link_->name() + ": list request could not be encoded: " + bytes.error());
+  if (!bytes) return std::unexpected(std::format("{}: list request could not be encoded: {}", link_->name(),
+                                                 bytes.error()));
   {
     std::lock_guard lock(mutex_);
-    if (stopping_) return std::unexpected(link_->name() + ": device watch stopped; list request not sent");
+    if (stopping_) return std::unexpected(std::format("{}: device watch stopped; list request not sent",
+                                                      link_->name()));
   }
-  std::lock_guard writing(writeMutex_);
-  ipc::FrameWriter writer(link_->toPlugin());
-  if (auto wrote = writer.write(*bytes); !wrote) {
-    return std::unexpected(link_->name() + ": list request could not be sent: " + wrote.error().message);
+  if (auto wrote = writeFrame(*link_, *bytes, std::chrono::steady_clock::now() + kListAgainLimit); !wrote) {
+    return std::unexpected(std::format("{}: list request could not be sent: {}", link_->name(), wrote.error().message));
   }
   return {};
 }
@@ -146,27 +153,51 @@ std::vector<ipc::DeviceInfo> DeviceWatcher::devices() const {
 }
 
 void DeviceWatcher::readLoop() {
+  Ended ended;
+  try {
+    ended = readUntilEnded();
+  } catch (const std::bad_alloc&) {
+    ended = brokenOff(kOutOfMemory);
+  } catch (...) {
+    ended = brokenOff("reading failed");
+  }
+  bool report = false;
+  {
+    std::lock_guard lock(mutex_);
+    report = !stopping_;
+  }
+  if (!report) return;
+  link_->shutdown(ended.toldByDriver ? kStopGrace : std::chrono::milliseconds(0));
+  if (events_.onEnded) callThoughItMayThrow([&] { events_.onEnded(ended.end); });
+}
+
+DeviceWatcher::Ended DeviceWatcher::brokenOff(std::string_view cause) const {
+  return Ended{WatchEnd{textOrOutOfMemory([&] {
+                          return std::format("{}: device watch ended: {}", link_->name(), cause);
+                        }),
+                        std::string(cause)}};
+}
+
+DeviceWatcher::Ended DeviceWatcher::readUntilEnded() {
   ipc::FrameReader reader(link_->fromPlugin());
   const std::string& who = link_->name();
-  std::optional<WatchEnd> ended;
-  bool toldByDriver = false;
   for (;;) {
     auto frame = reader.next();
     if (!frame) {
-      const std::string cause = "protocol error: " + frame.error().message;
-      ended = WatchEnd{who + ": " + cause, cause};
-      break;
+      const std::string cause = frame.error().kind == ipc::FrameErrorKind::truncated
+                                    ? std::format("driver {} in middle of message", endingText(*link_))
+                                    : std::format("protocol error: {}", frame.error().message);
+      return Ended{WatchEnd{std::format("{}: {}", who, cause), cause}};
     }
     if (!frame->has_value()) {
-      const std::string cause = "driver " + exitText(*link_);
-      ended = WatchEnd{who + ": device watch ended: " + cause, cause};
-      break;
+      const std::string cause = std::format("driver {}", endingText(*link_));
+      return Ended{WatchEnd{std::format("{}: device watch ended: {}", who, cause), cause}};
     }
     auto envelope = ipc::decodeEnvelope(**frame);
     if (!envelope) {
-      const std::string cause = "protocol error: message from --watch does not decode (" + envelope.error().message + ")";
-      ended = WatchEnd{who + ": " + cause, cause};
-      break;
+      const std::string cause = std::format("protocol error: message from --watch does not decode ({})",
+                                            envelope.error().message);
+      return Ended{WatchEnd{std::format("{}: {}", who, cause), cause}};
     }
     if (const auto* listed = std::get_if<ipc::DeviceListed>(&envelope->body)) {
       bool changed = false;
@@ -195,19 +226,9 @@ void DeviceWatcher::readLoop() {
       if (events_.onLog) events_.onLog(*log);
     } else if (const auto* failed = std::get_if<ipc::WatchFailed>(&envelope->body)) {
       const std::string cause = failed->reason.empty() ? std::string("driver gave no reason") : failed->reason;
-      ended = WatchEnd{who + ": device watch stopped: " + cause, cause};
-      toldByDriver = true;
-      break;
+      return Ended{WatchEnd{std::format("{}: device watch stopped: {}", who, cause), cause}, true};
     }
   }
-  bool report = false;
-  {
-    std::lock_guard lock(mutex_);
-    report = !stopping_;
-  }
-  if (!report) return;
-  link_->shutdown(toldByDriver ? kStopGrace : std::chrono::milliseconds(0));
-  if (events_.onEnded) events_.onEnded(*ended);
 }
 
 }

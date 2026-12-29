@@ -11,7 +11,6 @@
 
 namespace fnirsi::tools {
 
-// WHY: Bit 0 is the earliest sample; reading the opposite order once made 1300 Hz look like 3577 Hz.
 inline std::vector<bool> extractChannelBits(const std::vector<std::string>& chunks,
                                              uint32_t channel_index,
                                              uint32_t num_channels) {
@@ -30,7 +29,6 @@ inline std::vector<bool> extractChannelBits(const std::vector<std::string>& chun
   return bits;
 }
 
-// WHY: Comparator chatter puts a 2-3 toggle burst within a few samples of a real edge; raw toggles overcount.
 inline size_t countDebouncedEdges(const std::vector<bool>& bits, size_t min_gap_samples) {
   size_t edges = 0;
   size_t last_edge = 0;
@@ -49,11 +47,10 @@ inline size_t countDebouncedEdges(const std::vector<bool>& bits, size_t min_gap_
   return edges;
 }
 
-// WHY: 20 samples exceeds observed chatter bursts and stays far below real half-periods (hundreds of samples).
-inline constexpr size_t kDefaultDebounceSamples = 20;
+inline constexpr size_t kDebounceSamplesLongerThanChatterOfComparator = 20;
 
 inline double estimateFrequencyHz(const std::vector<bool>& bits, double sample_rate_hz,
-                                   size_t debounce_samples = kDefaultDebounceSamples) {
+                                   size_t debounce_samples = kDebounceSamplesLongerThanChatterOfComparator) {
   if (bits.size() < 2) {
     return 0.0;
   }

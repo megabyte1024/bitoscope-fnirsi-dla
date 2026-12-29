@@ -24,6 +24,7 @@ class WchStreamHost {
   virtual UsbCall beginStream(uint32_t driverTimeoutMs) = 0;
   virtual void endStream() = 0;
   virtual UsbCall readNow(uint8_t endpoint, std::span<uint8_t> into, uint32_t timeoutMs) = 0;
+  virtual UsbCall resetInEndpoint(uint8_t endpointAddress) = 0;
   virtual std::unique_ptr<WchStreamPort> streamPort(uint32_t slots) = 0;
 };
 

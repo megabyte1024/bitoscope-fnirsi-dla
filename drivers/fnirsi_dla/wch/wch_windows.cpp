@@ -24,13 +24,14 @@
 #include <utility>
 #include <vector>
 
-#include "bitoscope_plugin_common.h"
+#include "bitoscope_plugin_common_cpp.h"
 #include "libusb_bus.h"
 #include "wch/manufacturer_app.h"
 #include "wch/windows_usb_drivers.h"
 
 namespace fnirsi::wch {
 
+namespace plugin = bitoscope::plugin;
 using namespace bitoscope::plugin_c_sdk;
 
 namespace {
@@ -283,7 +284,7 @@ std::optional<std::string> manufacturerAppInUse() {
   if (!why) {
     reported = false;
   } else if (!reported.exchange(true)) {
-    bitoscope_log(BITOSCOPE_LOG_WARNING, "%s", why->c_str());
+    plugin::log(plugin::LogLevel::warning, "{}", *why);
   }
   return why;
 }

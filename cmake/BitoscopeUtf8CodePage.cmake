@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: MIT
+
+set(BITOSCOPE_UTF8_CODE_PAGE_MANIFEST "${CMAKE_CURRENT_LIST_DIR}/utf8_code_page.manifest")
+
+function(bitoscope_use_utf8_in_own_programs dir)
+  if(NOT MSVC)
+    return()
+  endif()
+  get_property(subdirs DIRECTORY "${dir}" PROPERTY SUBDIRECTORIES)
+  foreach(subdir IN LISTS subdirs)
+    bitoscope_use_utf8_in_own_programs("${subdir}")
+  endforeach()
+  get_property(targets DIRECTORY "${dir}" PROPERTY BUILDSYSTEM_TARGETS)
+  foreach(target IN LISTS targets)
+    get_target_property(type ${target} TYPE)
+    get_target_property(source_dir ${target} SOURCE_DIR)
+    bitoscope_is_own_source("${source_dir}/" own)
+    if(type STREQUAL "EXECUTABLE" AND own)
+      target_sources(${target} PRIVATE "${BITOSCOPE_UTF8_CODE_PAGE_MANIFEST}")
+    endif()
+  endforeach()
+endfunction()

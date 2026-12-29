@@ -14,7 +14,6 @@ MemoryByteSource::MemoryByteSource(std::vector<std::vector<uint8_t>> reads, std:
 
 std::expected<std::size_t, std::string> MemoryByteSource::read(std::span<uint8_t> into) {
   ++readCalls_;
-  // WHY: An empty scripted piece must be skipped: it would otherwise read as end of stream.
   while (piece_ < reads_.size() && offset_ == reads_[piece_].size()) {
     ++piece_;
     offset_ = 0;

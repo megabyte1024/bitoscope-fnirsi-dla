@@ -24,8 +24,22 @@ long LibusbContextShare::users() const {
   return context_ ? context_.use_count() - 1 : 0;
 }
 
+std::ptrdiff_t LibusbContextShare::listDevices(libusb_context* context, libusb_device*** devices) {
+  const std::lock_guard one(deviceRecords_);
+  return calls_.list(context, devices);
+}
+
+int LibusbContextShare::openDevice(libusb_device* device, libusb_device_handle** handle) {
+  const std::lock_guard one(deviceRecords_);
+  return calls_.open(device, handle);
+}
+
 LibusbContextShare& processLibusbContexts() {
-  static LibusbContextShare share({libusb_init, libusb_exit});
+  constexpr auto list = [](libusb_context* context, libusb_device*** devices) -> std::ptrdiff_t {
+    return libusb_get_device_list(context, devices);
+  };
+  constexpr auto open = [](libusb_device* device, libusb_device_handle** handle) { return libusb_open(device, handle); };
+  static LibusbContextShare share({libusb_init, libusb_exit, list, open});
   return share;
 }
 

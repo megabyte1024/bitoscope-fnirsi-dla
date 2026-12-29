@@ -4,6 +4,7 @@
 
 #include "ipc_firmware_update.h"
 
+#include <format>
 #include <optional>
 #include <string>
 #include <utility>
@@ -25,13 +26,12 @@ using detail::asText;
 DecodeError missing(std::string message) { return DecodeError{DecodeErrorKind::missingField, std::move(message), {}, 0}; }
 
 DecodeError empty(std::string_view what) {
-  return DecodeError{DecodeErrorKind::noMessage, std::string(what) + " holds nothing (its union is `none`)", {}, 0};
+  return DecodeError{DecodeErrorKind::noMessage, std::format("{} holds nothing (its union is `none`)", what), {}, 0};
 }
 
 DecodeError unknownMember(std::string_view what, uint16_t member) {
   return DecodeError{DecodeErrorKind::unknownMember,
-                     "unknown " + std::string(what) + " member " + std::to_string(member) +
-                         " (from newer peer that this build does not know)",
+                     std::format("unknown {} member {} (from newer peer that this build does not know)", what, member),
                      {},
                      member};
 }
@@ -40,7 +40,7 @@ template <typename Enum, typename Wire>
 std::optional<DecodeError> readEnum(Wire wire, Enum last, std::string_view what, Enum& out) {
   const auto value = static_cast<uint16_t>(wire);
   if (value > static_cast<uint16_t>(last)) {
-    return DecodeError{DecodeErrorKind::unknownEnum, "unknown " + std::string(what) + " " + std::to_string(value), {}, 0};
+    return DecodeError{DecodeErrorKind::unknownEnum, std::format("unknown {} {}", what, value), {}, 0};
   }
   out = static_cast<Enum>(value);
   return std::nullopt;
@@ -66,6 +66,8 @@ void build(w::FirmwareUpdateFinished::Builder out, const Finished& in) {
   if (!in.message.empty()) out.setMessage(asText(in.message));
   out.setCanCapture(in.canCapture);
   out.setAttempts(in.attempts);
+  if (!in.deviceId.empty()) out.setDeviceId(asText(in.deviceId));
+  out.setReplugBeforeCapture(in.replugBeforeCapture);
 }
 
 void build(w::FirmwareUpdateEvent::Builder out, const FirmwareUpdateEvent& in) {
@@ -102,6 +104,8 @@ std::optional<DecodeError> read(w::FirmwareUpdateEvent::Reader in, FirmwareUpdat
       finished.message = detail::toString(wire.getMessage());
       finished.canCapture = wire.getCanCapture();
       finished.attempts = wire.getAttempts();
+      finished.deviceId = detail::toString(wire.getDeviceId());
+      finished.replugBeforeCapture = wire.getReplugBeforeCapture();
       out = std::move(finished);
       return std::nullopt;
     }
@@ -120,9 +124,6 @@ std::expected<Bytes, std::string> encodeInfo(const FirmwareUpdateInfo& info) {
       setTexts(root.initModelChoices(static_cast<unsigned>(info.modelChoices.size())), info.modelChoices);
     }
     if (!info.fileDescription.empty()) root.setFileDescription(asText(info.fileDescription));
-    if (!info.imageNames.empty()) {
-      setTexts(root.initImageNames(static_cast<unsigned>(info.imageNames.size())), info.imageNames);
-    }
     root.setEstimatedSeconds(info.estimatedSeconds);
   });
 }
@@ -203,7 +204,6 @@ std::expected<FirmwareUpdateInfo, DecodeError> decodeInfo(std::span<const uint8_
     out.model = detail::toString(root.getModel());
     for (capnp::Text::Reader model : root.getModelChoices()) out.modelChoices.push_back(detail::toString(model));
     out.fileDescription = detail::toString(root.getFileDescription());
-    for (capnp::Text::Reader name : root.getImageNames()) out.imageNames.push_back(detail::toString(name));
     out.estimatedSeconds = root.getEstimatedSeconds();
     return std::nullopt;
   });

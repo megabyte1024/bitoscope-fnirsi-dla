@@ -20,17 +20,14 @@ inline constexpr uint32_t kFpgaCrc16Channels = 0x3A340F47;
 inline constexpr uint32_t kFpgaCrc32Channels = 0x628C4E07;
 inline constexpr size_t kMinMcuImageBytes = 1024;
 inline constexpr size_t kMaxMcuImageBytes = 0x64000;
-inline constexpr size_t kMinFpgaImageBytes = 8;
 inline constexpr size_t kMaxFpgaImageBytes = 0x100000;
 inline constexpr std::string_view kRawMcuWireName = "MCU_V1.1.bin";
 inline constexpr std::string_view kRawFpgaWireName = "FPGA_V2.0.bin";
 
-uint32_t crc32Of(std::span<const uint8_t> data, uint32_t crc_in = 0);
-
 std::optional<FirmwareModel> knownFpgaModel(uint32_t crc);
 
 bool holdsOwnFirmwareMark(std::span<const uint8_t> mcu_image);
-bool holdsFpgaImageMark(std::span<const uint8_t> fpga_image);
+std::optional<FirmwareModel> markedFpgaModel(std::span<const uint8_t> fpga_image);
 
 inline constexpr std::string_view kBootloaderInstallerMark = "DLA16-BOOTLOADER-INSTALLER";
 
@@ -43,7 +40,7 @@ struct FirmwareParts {
   std::optional<FirmwareImage> mcu;
   std::optional<FirmwareImage> fpga;
   uint32_t fpga_crc = 0;
-  bool marked_fpga = false;
+  std::optional<FirmwareModel> marked_model;
   Sha256Digest sha256{};
 };
 

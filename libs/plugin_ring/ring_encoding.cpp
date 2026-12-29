@@ -4,9 +4,14 @@
 
 #include "ring_encoding.h"
 
+#include <format>
 #include <limits>
 
+#include "numbers_as_text.h"
+
 namespace bitoscope::plugin_ring {
+
+using display_text::withThousands;
 
 namespace {
 
@@ -20,8 +25,8 @@ std::expected<uint64_t, std::string> decodePayloadBytes(uint32_t encoding, uint3
   }
   const uint64_t words = num_samples / 64 + (num_samples % 64 != 0 ? 1 : 0);
   if (words > std::numeric_limits<uint64_t>::max() / 8 / num_channels) {
-    return std::unexpected(std::to_string(num_samples) + " samples of " + std::to_string(num_channels) +
-                           " channels do not fit 64-bit byte count");
+    return std::unexpected(std::format("{} samples of {} channels do not fit 64-bit byte count",
+                                       withThousands(num_samples), num_channels));
   }
   return words * 8 * num_channels;
 }
@@ -36,8 +41,8 @@ std::expected<uint64_t, std::string> capturePayloadBytes(uint32_t encoding, uint
                                                                : num_samples;
   const uint64_t width = encoding == kRingEncodingChannelMajor ? num_channels : (uint64_t{num_channels} + 7) / 8;
   if (count != 0 && width > kMax / count) {
-    return std::unexpected(std::to_string(num_samples) + " samples of " + std::to_string(num_channels) +
-                           " channels do not fit 64-bit byte count");
+    return std::unexpected(std::format("{} samples of {} channels do not fit 64-bit byte count",
+                                       withThousands(num_samples), num_channels));
   }
   return count * width;
 }
@@ -46,8 +51,7 @@ std::expected<uint64_t, std::string> capturePayloadBytes(uint32_t encoding, uint
 
 std::expected<void, std::string> checkCaptureGeometry(uint32_t encoding, uint32_t num_channels) {
   if (encoding != kRingEncodingChannelMajor && encoding != kRingEncodingSampleMajor) {
-    return std::unexpected("encoding " + std::to_string(encoding) +
-                           " is neither channel-major (1) nor sample-major (2)");
+    return std::unexpected(std::format("encoding {} is neither channel-major (1) nor sample-major (2)", encoding));
   }
   if (num_channels == 0) {
     return std::unexpected(std::string("chunk needs at least one channel"));
@@ -68,13 +72,13 @@ std::expected<void, std::string> splitChannelRuns(std::span<const uint8_t> paylo
   constexpr uint64_t kSizeBytes = 4;
   if (num_channels == 0) return std::unexpected(std::string("chunk needs at least one channel"));
   if (segments.size() != num_channels) {
-    return std::unexpected("channel-runs chunk of " + std::to_string(num_channels) + " channels given room for " +
-                           std::to_string(segments.size()));
+    return std::unexpected(std::format("channel-runs chunk of {} channels given room for {}", num_channels,
+                                       segments.size()));
   }
   const uint64_t table = kSizeBytes * num_channels;
   if (payload.size() < table) {
-    return std::unexpected("channel-runs chunk of " + std::to_string(payload.size()) +
-                           " bytes is shorter than its size table of " + std::to_string(num_channels) + " channels");
+    return std::unexpected(std::format("channel-runs chunk of {} bytes is shorter than its size table of {} channels",
+                                       withThousands(payload.size()), num_channels));
   }
   uint64_t offset = table;
   for (uint32_t c = 0; c < num_channels; ++c) {
@@ -82,15 +86,15 @@ std::expected<void, std::string> splitChannelRuns(std::span<const uint8_t> paylo
     const uint64_t size =
         uint64_t{entry[0]} | uint64_t{entry[1]} << 8 | uint64_t{entry[2]} << 16 | uint64_t{entry[3]} << 24;
     if (size > payload.size() - offset) {
-      return std::unexpected("channel-runs chunk: segment of channel " + std::to_string(c) + " (" +
-                             std::to_string(size) + " bytes) runs past payload end");
+      return std::unexpected(std::format("channel-runs chunk: segment of channel {} ({} bytes) runs past payload end",
+                                         c, withThousands(size)));
     }
     segments[c] = payload.subspan(static_cast<size_t>(offset), static_cast<size_t>(size));
     offset += size;
   }
   if (offset != payload.size()) {
-    return std::unexpected("channel-runs chunk holds " + std::to_string(payload.size() - offset) +
-                           " bytes past its segments");
+    return std::unexpected(std::format("channel-runs chunk holds {} bytes past its segments",
+                                       withThousands(payload.size() - offset)));
   }
   return {};
 }

@@ -4,8 +4,6 @@
 
 #pragma once
 
-// WHY: START opens the ring BEFORE starting the capture thread; STOP joins the thread BEFORE ending the ring.
-
 #include <expected>
 #include <memory>
 #include <optional>

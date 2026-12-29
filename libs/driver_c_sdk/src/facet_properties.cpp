@@ -5,6 +5,7 @@
 #include "facet_properties.h"
 
 #include <algorithm>
+#include <format>
 #include <utility>
 #include <variant>
 
@@ -33,7 +34,7 @@ std::expected<std::vector<std::string>, std::string> groupsOf(const std::string&
     const size_t slash = path.find('/', from);
     std::string name = path.substr(from, slash == std::string::npos ? std::string::npos : slash - from);
     if (name.empty()) {
-      return std::unexpected("group \"" + path + "\" has empty group name in it (groups nest with '/')");
+      return std::unexpected(std::format("group \"{}\" has empty group name in it (groups nest with '/')", path));
     }
     out.push_back(std::move(name));
     if (slash == std::string::npos) return out;
@@ -62,7 +63,7 @@ std::expected<PlacedProperty, std::string> propertyFrom(const bitoscope_property
   if (!groups) return std::unexpected(groups.error());
   out.groups = std::move(*groups);
   if (p.unit < BITOSCOPE_UNIT_NONE || p.unit > BITOSCOPE_UNIT_SAMPLES) {
-    return std::unexpected("unit " + std::to_string(p.unit) + " is not one of BITOSCOPE_UNIT_ values");
+    return std::unexpected(std::format("unit {} is not one of BITOSCOPE_UNIT_ values", p.unit));
   }
   props::Property& property = out.property;
   property.id = text(p.id);
@@ -81,8 +82,8 @@ std::expected<PlacedProperty, std::string> propertyFrom(const bitoscope_property
       break;
     case BITOSCOPE_PROPERTY_BOOLEAN:
       if (p.boolean_style != BITOSCOPE_BOOLEAN_ON_OFF && p.boolean_style != BITOSCOPE_BOOLEAN_ENABLE_DISABLE) {
-        return std::unexpected("boolean style " + std::to_string(p.boolean_style) +
-                               " is neither BITOSCOPE_BOOLEAN_ON_OFF nor BITOSCOPE_BOOLEAN_ENABLE_DISABLE");
+        return std::unexpected(std::format("boolean style {} is neither BITOSCOPE_BOOLEAN_ON_OFF nor "
+                                           "BITOSCOPE_BOOLEAN_ENABLE_DISABLE", p.boolean_style));
       }
       property.type = props::BooleanSpec{p.default_value != 0, static_cast<props::BooleanStyle>(p.boolean_style)};
       break;
@@ -92,8 +93,8 @@ std::expected<PlacedProperty, std::string> propertyFrom(const bitoscope_property
                                            "item_numbers are both set)"));
       }
       if (p.num_items > 0 && p.item_names == nullptr && p.item_numbers == nullptr) {
-        return std::unexpected("num_items is " + std::to_string(p.num_items) +
-                               ", but neither item_names nor item_numbers is set");
+        return std::unexpected(std::format("num_items is {}, but neither item_names nor item_numbers is set",
+                                           p.num_items));
       }
       props::EnumerationSpec spec;
       spec.digits = p.digits;
@@ -109,7 +110,7 @@ std::expected<PlacedProperty, std::string> propertyFrom(const bitoscope_property
       break;
     }
     default:
-      return std::unexpected("type " + std::to_string(p.type) + " is not one of BITOSCOPE_PROPERTY_ types");
+      return std::unexpected(std::format("type {} is not one of BITOSCOPE_PROPERTY_ types", p.type));
   }
   return out;
 }
@@ -139,9 +140,9 @@ std::expected<std::vector<props::PropertyNode>, std::string> propertyTreeOf(cons
                                                                            size_t count) {
   std::vector<props::PropertyNode> tree;
   if (count == 0) return tree;
-  if (properties == nullptr) return std::unexpected(std::to_string(count) + " properties, but properties is NULL");
+  if (properties == nullptr) return std::unexpected(std::format("{} properties, but properties is NULL", count));
   for (size_t i = 0; i < count; ++i) {
-    const std::string where = "property \"" + text(properties[i].id) + "\": ";
+    const std::string where = std::format("property \"{}\": ", text(properties[i].id));
     auto placed = propertyFrom(properties[i]);
     if (!placed) return std::unexpected(where + placed.error());
     if (auto added = addProperty(tree, std::move(*placed)); !added) return std::unexpected(where + added.error());
@@ -150,7 +151,7 @@ std::expected<std::vector<props::PropertyNode>, std::string> propertyTreeOf(cons
 }
 
 void logMissingProperty(std::string_view id) {
-  logLine(ipc::LogLevel::error, "logic analyzer has no property \"" + std::string(id) + "\"");
+  logLine(ipc::LogLevel::error, std::format("logic analyzer has no property \"{}\"", id));
 }
 
 std::vector<bitoscope_property_value> cValues(std::span<const props::PropertyValue> values) {

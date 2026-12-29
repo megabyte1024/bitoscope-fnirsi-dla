@@ -7,15 +7,19 @@
 #include "display_text.h"
 
 #include <algorithm>
+#include <format>
 #include <optional>
 #include <system_error>
 #include <type_traits>
 #include <utility>
 #include <variant>
 
+#include "connection_link.h"
 #include "device_properties.h"
 #include "ipc_signal_generator.h"
 #include "la_pipe_client.h"
+#include "numbers_as_text.h"
+#include "path_text.h"
 #include "siggen_pipe_client.h"
 
 #ifdef _WIN32
@@ -32,11 +36,6 @@ namespace bitoscope::cli {
 
 namespace {
 
-std::string pathText(const std::filesystem::path& path) {
-  const std::u8string text = path.u8string();
-  return std::string(reinterpret_cast<const char*>(text.data()), text.size());
-}
-
 std::string joined(const std::vector<std::string>& names) {
   std::string out;
   for (const std::string& name : names) {
@@ -52,22 +51,8 @@ std::vector<std::string> idsOf(const ipc::DeviceList& list) {
   return ids;
 }
 
-std::string formatRate(uint64_t milli_hz) {
-  struct Unit {
-    uint64_t milli_hz;
-    const char* name;
-  };
-  static constexpr Unit kUnits[] = {{1'000'000'000'000, "GHz"}, {1'000'000'000, "MHz"}, {1'000'000, "kHz"}, {1'000, "Hz"}};
-  for (const Unit& unit : kUnits) {
-    if (milli_hz >= unit.milli_hz && milli_hz % unit.milli_hz == 0) {
-      return std::to_string(milli_hz / unit.milli_hz) + " " + unit.name;
-    }
-  }
-  return std::to_string(milli_hz) + " mHz";
-}
-
 std::string versionText(const ipc::Version& version) {
-  return std::to_string(version.major) + "." + std::to_string(version.minor);
+  return std::format("{}.{}", version.major, version.minor);
 }
 
 const char* levelName(ipc::LogLevel level) {
@@ -122,40 +107,40 @@ std::string limitsAndDefaultText(const props::Property& property, const props::B
   const auto mx = boundValue(max);
   std::string limits;
   if (mn.has_value() && mx.has_value()) {
-    limits = formattedOrUnknown(property, *mn) + " to " + formattedOrUnknown(property, *mx);
+    limits = std::format("{} to {}", formattedOrUnknown(property, *mn), formattedOrUnknown(property, *mx));
   } else if (mn.has_value()) {
-    limits = "at least " + formattedOrUnknown(property, *mn);
+    limits = std::format("at least {}", formattedOrUnknown(property, *mn));
   } else if (mx.has_value()) {
-    limits = "at most " + formattedOrUnknown(property, *mx);
+    limits = std::format("at most {}", formattedOrUnknown(property, *mx));
   } else {
     limits = "no limit";
   }
-  return limits + ", default " + defaultText(property);
+  return std::format("{}, default {}", limits, defaultText(property));
 }
 
 std::string propertyTypeText(const props::Property& property) {
   const std::string_view unit = unitLabel(property.unit);
-  const std::string unit_suffix = unit.empty() ? std::string() : ", unit " + std::string(unit);
+  const std::string unit_suffix = unit.empty() ? std::string() : std::format(", unit {}", unit);
   return std::visit(
       [&](const auto& spec) -> std::string {
         using T = std::decay_t<decltype(spec)>;
         if constexpr (std::is_same_v<T, props::IntegerSpec>) {
-          return "integer" + unit_suffix + ", " + limitsAndDefaultText(property, spec.min, spec.max);
+          return std::format("integer{}, {}", unit_suffix, limitsAndDefaultText(property, spec.min, spec.max));
         } else if constexpr (std::is_same_v<T, props::DecimalSpec>) {
-          return "decimal" + unit_suffix + ", " + std::to_string(spec.digits) +
-                (spec.digits == 1 ? " digit, " : " digits, ") + limitsAndDefaultText(property, spec.min, spec.max);
+          return std::format("decimal{}, {}{}{}", unit_suffix, spec.digits, spec.digits == 1 ? " digit, " : " digits, ",
+                             limitsAndDefaultText(property, spec.min, spec.max));
         } else if constexpr (std::is_same_v<T, props::BooleanSpec>) {
           const std::string style = spec.style == props::BooleanStyle::enableDisable ? "enabled/disabled" : "on/off";
-          return "boolean (" + style + "), default " + defaultText(property);
+          return std::format("boolean ({}), default {}", style, defaultText(property));
         } else if constexpr (std::is_same_v<T, props::EnumerationSpec>) {
           std::string choices;
           for (size_t i = 0; i < spec.items.size(); ++i) {
             auto text = bitoscope::device_properties::formatValue(
                 property, props::PropertyValue{property.id, props::EnumIndex{static_cast<uint32_t>(i)}});
-            choices += (choices.empty() ? "" : ", ") + (text ? *text : std::string("(unrecognized)"));
+            choices += std::format("{}{}", choices.empty() ? "" : ", ", text ? *text : std::string("(unrecognized)"));
           }
-          return "enumeration, choices: " + (choices.empty() ? std::string("none") : choices) + ", default " +
-                defaultText(property);
+          return std::format("enumeration, choices: {}, default {}", choices.empty() ? std::string("none") : choices,
+                             defaultText(property));
         } else {
           return std::string("property type this build does not recognize");
         }
@@ -166,17 +151,18 @@ std::string propertyTypeText(const props::Property& property) {
 void appendPropertyNodes(const std::vector<props::PropertyNode>& nodes, const std::string& indent, std::string& out) {
   for (const props::PropertyNode& node : nodes) {
     if (const auto* group = std::get_if<props::PropertyGroup>(&node.node)) {
-      out += indent + display_text::displayText(group->name) + ":\n";
-      appendPropertyNodes(group->nodes, indent + "  ", out);
+      out += std::format("{}{}:\n", indent, display_text::displayText(group->name));
+      appendPropertyNodes(group->nodes, std::format("{}  ", indent), out);
       continue;
     }
     if (const auto* property = std::get_if<props::Property>(&node.node)) {
-      out += indent + display_text::displayText(property->name) + " [" + property->id + "]: " + propertyTypeText(*property) + ", " +
-            (property->changeableDuringCapture ? "changeable during capture" : "fixed during capture") + "\n";
-      if (!property->help.empty()) out += indent + "  " + display_text::displayText(property->help) + "\n";
+      out += std::format("{}{} [{}]: {}, {}\n", indent, display_text::displayText(property->name), property->id,
+                         propertyTypeText(*property),
+                         property->changeableDuringCapture ? "changeable during capture" : "fixed during capture");
+      if (!property->help.empty()) out += std::format("{}  {}\n", indent, display_text::displayText(property->help));
       continue;
     }
-    out += indent + "(property node this build does not recognize)\n";
+    out += std::format("{}(property node this build does not recognize)\n", indent);
   }
 }
 
@@ -186,9 +172,19 @@ std::string rateCeilingLines(const std::vector<uint64_t>& ceilings, const std::s
   while (i < ceilings.size()) {
     size_t j = i;
     while (j + 1 < ceilings.size() && ceilings[j + 1] == ceilings[i]) ++j;
-    const std::string range = (i == j) ? std::to_string(i + 1) : std::to_string(i + 1) + "-" + std::to_string(j + 1);
-    out += indent + range + (i == j ? " channel: up to " : " channels: up to ") + formatRate(ceilings[i]) + "\n";
+    const std::string range = (i == j) ? std::to_string(i + 1) : std::format("{}-{}", i + 1, j + 1);
+    out += std::format("{}{}{}{}\n", indent, range, i == j ? " channel: up to " : " channels: up to ",
+                       display_text::formatFrequency(ceilings[i]));
     i = j + 1;
+  }
+  return out;
+}
+
+std::string rateGroupLines(const std::vector<ipc::la::RateGroup>& groups, const std::string& indent) {
+  std::string out;
+  for (const ipc::la::RateGroup& group : groups) {
+    out += std::format("{}{}: up to {}\n", indent, display_text::channelsText(group.channelMask),
+                       display_text::formatFrequency(group.rateCeilingMilliHz));
   }
   return out;
 }
@@ -213,78 +209,79 @@ std::filesystem::path currentExecutable(std::string_view argv0) {
     buffer.resize(buffer.size() * 2);
   }
 #else
-  // WHY: Path of the running executable: verified on Linux only, not verified on macOS.
   std::error_code error;
-  const std::filesystem::path self = std::filesystem::read_symlink("/proc/self/exe", error);
-  if (!error) return self;
+  const std::filesystem::path linuxExecutable = std::filesystem::read_symlink("/proc/self/exe", error);
+  if (!error) return linuxExecutable;
   return std::filesystem::absolute(std::filesystem::path(std::string(argv0)), error);
 #endif
 }
 
 std::filesystem::path driverDirectory(std::string_view driver_dir, const std::filesystem::path& executable) {
-  if (!driver_dir.empty()) return std::filesystem::path(std::u8string(driver_dir.begin(), driver_dir.end()));
+  if (!driver_dir.empty()) return display_text::pathOf(driver_dir);
   return defaultDriverDirectory(executable);
 }
 
 std::expected<std::string, std::string> selectDriver(const std::vector<std::string>& drivers,
                                                      std::string_view requested,
                                                      const std::filesystem::path& directory) {
-  const std::string where = pathText(directory);
+  const std::string where = display_text::pathText(directory);
   if (drivers.empty()) {
-    return std::unexpected("no drivers in " + where + " (give driver directory with --driver-dir)");
+    return std::unexpected(std::format("no drivers in {} (give driver directory with --driver-dir)", where));
   }
   if (!requested.empty()) {
     if (std::find(drivers.begin(), drivers.end(), requested) != drivers.end()) return std::string(requested);
-    return std::unexpected("no driver \"" + std::string(requested) + "\" in " + where + "; there: " + joined(drivers));
+    return std::unexpected(std::format("no driver \"{}\" in {}; there: {}", requested, where, joined(drivers)));
   }
   if (drivers.size() > 1) {
-    return std::unexpected("several drivers in " + where + " (" + joined(drivers) + "); choose one with --driver");
+    return std::unexpected(std::format("several drivers in {} ({}); choose one with --driver", where, joined(drivers)));
   }
   return drivers.front();
 }
 
 std::expected<ipc::DeviceInfo, std::string> selectDevice(const ipc::DeviceList& list, std::string_view driver,
                                                          std::string_view requested) {
-  const std::string who = "driver \"" + std::string(driver) + "\"";
+  const std::string who = std::format("driver \"{}\"", driver);
   if (list.devices.empty()) {
-    return std::unexpected(who + " found no device" +
-                           (requested.empty() ? std::string() : " (asked for \"" + std::string(requested) + "\")"));
+    return std::unexpected(std::format(
+        "{} found no device{}", who,
+        requested.empty() ? std::string() : std::format(" (asked for \"{}\")", requested)));
   }
   if (!requested.empty()) {
     for (const ipc::DeviceInfo& device : list.devices) {
       if (device.id == requested) return device;
     }
-    return std::unexpected(who + " has no device \"" + std::string(requested) + "\"; it found: " +
-                           joined(idsOf(list)));
+    return std::unexpected(std::format("{} has no device \"{}\"; it found: {}", who, requested, joined(idsOf(list))));
   }
-  // WHY: Several devices and none named is refused: the first of several would be a guess on hardware.
   if (list.devices.size() > 1) {
-    return std::unexpected(who + " found several devices (" + joined(idsOf(list)) + "); choose one with --device");
+    return std::unexpected(std::format("{} found several devices ({}); choose one with --device", who,
+                                       joined(idsOf(list))));
   }
   return list.devices.front();
 }
 
 std::string describeFacet(const ipc::FacetInfo& facet) {
-  const std::string head = facet.name + " " + versionText(facet.version);
-  if (!facet.unusable.empty()) return head + ": cannot be used by this host - " + facet.unusable;
+  const std::string head = std::format("{} {}", facet.name, versionText(facet.version));
+  if (!facet.unusable.empty()) return std::format("{}: cannot be used by this host - {}", head, facet.unusable);
   if (facet.name == host::pipe::kLaAcquisitionFacetName) {
     auto caps = host::pipe::LaAcquisitionClient::parseCapabilities(facet.info);
-    if (!caps) return head + ": " + caps.error();
-    std::string text = head + ": " + std::to_string(caps->num_channels) + " channels, ";
+    if (!caps) return std::format("{}: {}", head, caps.error());
+    std::string text = std::format("{}: {} channels, ", head, caps->num_channels);
     const auto& rates = caps->supported_sample_rates_milli_hz;
     if (!rates.empty()) {
       const auto [lowest, highest] = std::minmax_element(rates.begin(), rates.end());
-      text += std::to_string(rates.size()) + (rates.size() == 1 ? " sample rate " : " sample rates from ") +
-              formatRate(*lowest) + (rates.size() == 1 ? "" : " to " + formatRate(*highest)) + ", ";
+      text += std::format("{}{}{}{}, ", rates.size(), rates.size() == 1 ? " sample rate " : " sample rates from ",
+                          display_text::formatFrequency(*lowest),
+                          rates.size() == 1 ? "" : std::format(" to {}", display_text::formatFrequency(*highest)));
     }
-    return text + (caps->bulk_ring ? "writes bulk ring" : "NO bulk ring - it cannot deliver samples to this host");
+    return std::format("{}{}", text,
+                       caps->bulk_ring ? "writes bulk ring" : "NO bulk ring - it cannot deliver samples to this host");
   }
   if (facet.name == host::pipe::kSiggenFacetName) {
     auto caps = host::pipe::SiggenClient::parseCapabilities(facet.info);
-    if (!caps) return head + ": " + caps.error();
-    return head + ": " + std::to_string(caps->num_ports) + " outputs (" + joined(caps->supported_waveforms) + ")";
+    if (!caps) return std::format("{}: {}", head, caps.error());
+    return std::format("{}: {} outputs ({})", head, caps->num_ports, joined(caps->supported_waveforms));
   }
-  return head + " (not known to this host, listed only)";
+  return std::format("{} (not known to this host, listed only)", head);
 }
 
 namespace {
@@ -301,15 +298,19 @@ std::string unavailableWords(const ipc::DeviceInfo& device) {
       return "firmware loading";
     case ipc::UnavailableReason::other:
       return device.unavailableDetail.empty() ? std::string("driver gave no reason") : device.unavailableDetail;
+    case ipc::UnavailableReason::noAnswerYet:
+      return "no answer yet";
   }
-  return "unknown reason (code " + std::to_string(static_cast<unsigned>(device.unavailable)) + ")";
+  return std::format("unknown reason (code {})", static_cast<unsigned>(device.unavailable));
 }
 
 std::string listedEntry(const ipc::DeviceInfo& device) {
   std::string text = device.name;
   if (!device.identified) text += " (generic name)";
-  if (!device.serialNumber.empty()) text += " (serial " + device.serialNumber + ")";
-  if (device.unavailable != ipc::UnavailableReason::none) text += ", unavailable: " + unavailableWords(device);
+  if (!device.serialNumber.empty()) text += std::format(" (serial {})", device.serialNumber);
+  if (device.unavailable != ipc::UnavailableReason::none) {
+    text += std::format(", unavailable: {}", unavailableWords(device));
+  }
   return text;
 }
 
@@ -317,19 +318,19 @@ std::string listedEntry(const ipc::DeviceInfo& device) {
 
 std::string describeDevices(std::string_view driver, const ipc::DeviceList& list) {
   const std::string name =
-      list.pluginVersion.empty() ? std::string(driver) : std::string(driver) + " " + list.pluginVersion;
-  if (list.devices.empty()) return name + ": no device found\n";
-  std::string text = name + ": " + std::to_string(list.devices.size()) +
-                     (list.devices.size() == 1 ? " device\n" : " devices\n");
+      list.pluginVersion.empty() ? std::string(driver) : std::format("{} {}", driver, list.pluginVersion);
+  if (list.devices.empty()) return std::format("{}: no device found\n", name);
+  std::string text = std::format("{}: {}{}", name, list.devices.size(),
+                                 list.devices.size() == 1 ? " device\n" : " devices\n");
   for (const ipc::DeviceInfo& device : list.devices) {
-    text += "  " + device.id + "  " + listedEntry(device) + "\n";
-    for (const ipc::FacetInfo& facet : device.facets) text += "    " + describeFacet(facet) + "\n";
+    text += std::format("  {}  {}\n", device.id, listedEntry(device));
+    for (const ipc::FacetInfo& facet : device.facets) text += std::format("    {}\n", describeFacet(facet));
   }
   return text;
 }
 
 std::string describeListedDevice(std::string_view driver, const ipc::DeviceInfo& device) {
-  return std::string(driver) + "/" + device.id + " now listed as " + listedEntry(device);
+  return std::format("{}/{} now listed as {}", driver, device.id, listedEntry(device));
 }
 
 std::string describeOpenProgress(std::string_view driverDeviceId, const ipc::OpenProgress& progress) {
@@ -347,28 +348,32 @@ std::string describeOpenProgress(std::string_view driverDeviceId, const ipc::Ope
   if (words.empty()) {
     words = progress.detail.empty() ? std::string("in progress") : progress.detail;
   } else if (!progress.detail.empty()) {
-    words += " (" + progress.detail + ")";
+    words += std::format(" ({})", progress.detail);
   }
-  return std::string(driverDeviceId) + " opening: " + words;
+  return std::format("{} opening: {}", driverDeviceId, words);
 }
 
 std::string describeDeviceProperties(std::string_view driver, const ipc::DeviceInfo& device) {
-  std::string text = std::string(driver) + "/" + device.id + "  " + device.name;
-  if (!device.serialNumber.empty()) text += " (serial " + device.serialNumber + ")";
+  std::string text = std::format("{}/{}  {}", driver, device.id, device.name);
+  if (!device.serialNumber.empty()) text += std::format(" (serial {})", device.serialNumber);
   text += "\n";
   for (const ipc::FacetInfo& facet : device.facets) {
-    text += "  " + describeFacet(facet) + "\n";
+    text += std::format("  {}\n", describeFacet(facet));
     if (facet.unusable.empty() && facet.name == host::pipe::kLaAcquisitionFacetName) {
       auto caps = host::pipe::LaAcquisitionClient::parseCapabilities(facet.info);
       if (caps) {
-        if (!caps->rate_ceilings_milli_hz.empty()) {
-          text += "    rate ceilings:\n" + rateCeilingLines(caps->rate_ceilings_milli_hz, "      ");
+        if (!caps->supported_sample_rates_milli_hz.empty()) {
+          text += std::format("    sample rates: {}\n", host::pipe::ratesText(caps->supported_sample_rates_milli_hz));
+        }
+        if (!caps->rate_ceilings_milli_hz.empty() || !caps->rate_groups.empty()) {
+          text += std::format("    rate ceilings:\n{}{}", rateCeilingLines(caps->rate_ceilings_milli_hz, "      "),
+                              rateGroupLines(caps->rate_groups, "      "));
         }
         if (!caps->channel_presets.empty()) {
           text += "    channel presets:\n";
           for (const auto& preset : caps->channel_presets) {
-            text += "      " + std::to_string(preset.channel) + ": " + display_text::displayText(preset.name) +
-                   (preset.colorId.empty() ? "" : " (" + preset.colorId + ")") + "\n";
+            text += std::format("      {}: {}{}\n", preset.channel, display_text::displayText(preset.name),
+                                preset.colorId.empty() ? "" : std::format(" ({})", preset.colorId));
           }
         }
       }
@@ -384,9 +389,9 @@ std::string describeDeviceProperties(std::string_view driver, const ipc::DeviceI
 }
 
 std::string formatLogLine(std::string_view driver_device_id, const ipc::LogEvent& event) {
-  std::string line = "[" + std::string(driver_device_id) + "]";
-  if (!event.source.empty()) line += "[" + event.source + "]";
-  return line + "[" + levelName(event.level) + "] " + event.message;
+  std::string line = std::format("[{}]", driver_device_id);
+  if (!event.source.empty()) line += std::format("[{}]", event.source);
+  return std::format("{}[{}] {}", line, levelName(event.level), event.message);
 }
 
 bool isErrorLog(const ipc::LogEvent& event) { return event.level == ipc::LogLevel::error; }
@@ -398,15 +403,12 @@ void CaptureEvents::onFacetEvent(const ipc::FacetEvent& event) {
   const auto* ended = std::get_if<ipc::la::CaptureEnded>(&*decoded);
   if (ended == nullptr) return;
   std::lock_guard lock(mutex_);
-  ended_[ended->captureId] = *ended;
   latest_ = *ended;
 }
 
 std::optional<ipc::la::CaptureEnded> CaptureEvents::ended(uint64_t capture_id) const {
   std::lock_guard lock(mutex_);
-  const auto it = ended_.find(capture_id);
-  if (it == ended_.end()) return std::nullopt;
-  return it->second;
+  return latest_ && latest_->captureId == capture_id ? latest_ : std::nullopt;
 }
 
 std::optional<ipc::la::CaptureEnded> CaptureEvents::latest() const {
@@ -414,41 +416,32 @@ std::optional<ipc::la::CaptureEnded> CaptureEvents::latest() const {
   return latest_;
 }
 
-std::string describeCaptureEnd(const ipc::la::CaptureEnded& ended) {
-  switch (ended.reason) {
-    case ipc::la::EndReason::sampleLimitReached:
-      return "sample limit reached";
-    case ipc::la::EndReason::failure:
-      return "failed: " + ended.message;
-    case ipc::la::EndReason::unspecified:
-      break;
-  }
-  return "ended (reason " + std::to_string(static_cast<unsigned>(ended.reason)) + "): " + ended.message;
-}
-
-std::expected<host::pipe::DriverDevice, std::string> openDevice(host::PipeDriverHost& host, std::string_view driver_name,
-                                                                std::string_view device,
-                                                                const std::filesystem::path& directory) {
+std::expected<OpenedDriver, std::string> openDevice(const host::PipeDriverHost& host, std::string_view driver_name,
+                                                    std::string_view device, const std::filesystem::path& directory,
+                                                    const std::stop_token& stop) {
   auto driver = selectDriver(host.drivers(), driver_name, directory);
   if (!driver) return std::unexpected(driver.error());
   std::string picked_id(device);
   if (picked_id.empty()) {
-    auto list = host.listDevices(*driver);
-    if (!list) return std::unexpected("could not list devices of driver \"" + *driver + "\": " + list.error());
+    auto list = host.listDevices(*driver, {}, stop);
+    if (!list) return std::unexpected(std::format("could not list devices of driver \"{}\": {}", *driver,
+                                                  list.error()));
     auto picked = selectDevice(*list, *driver, device);
     if (!picked) return std::unexpected(picked.error());
     picked_id = picked->id;
   }
-  auto id = host.open(*driver, picked_id);
-  if (!id) {
-    return std::unexpected("could not start driver \"" + *driver + "\" for device \"" + picked_id +
-                           "\": " + id.error().message);
+  auto connection = host.connect(*driver, picked_id, {}, stop);
+  if (!connection) {
+    return std::unexpected(std::format("could not start driver \"{}\" for device \"{}\": {}", *driver, picked_id,
+                                       connection.error().message));
   }
-  const auto connection = host.connection(*id);
-  if (!connection) return std::unexpected("driver \"" + *id + "\" was opened but is gone");
-  auto handshake = connection->device();
-  if (!handshake) return std::unexpected("driver \"" + *id + "\" made no handshake");
-  return host::pipe::DriverDevice{*id, std::move(*handshake)};
+  const std::string id = std::format("{}/{}", *driver, picked_id);
+  auto handshake = (*connection)->device();
+  if (!handshake) return std::unexpected(std::format("driver \"{}\" made no handshake", id));
+  OpenedDriver opened{{id, *handshake}, nullptr};
+  opened.link = std::make_shared<host::ConnectionLink>(
+      std::move(*connection), host::OpenedDevice{std::move(*handshake), {}}, host.requestTimeout());
+  return opened;
 }
 
 }

@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <condition_variable>
 #include <cstdlib>
+#include <format>
 #include <mutex>
 #include <optional>
 #include <thread>
@@ -58,14 +59,15 @@ std::vector<ipc::Envelope> entryChanges(const std::vector<ipc::DeviceInfo>& befo
   return out;
 }
 
-int runWatch(ipc::ByteSource& in, FrameOutput& out, std::vector<ipc::DeviceInfo> initial, const Relist& relist,
-             ChangeNotices& notices, WatchTiming timing, const WatchReport& report, WatchClock& clock) {
+int runWatch(ipc::ByteSource& in, FrameOutput& out, const WatchedDevices& devices, ChangeNotices& notices,
+             WatchTiming timing, const WatchReport& report, WatchClock& clock) {
   struct State {
     std::mutex mutex;
     std::condition_variable cv;
     bool changed = false;
     Clock::time_point lastChange;
     bool listAsked = false;
+    bool answered = false;
     bool hostGone = false;
     bool broken = false;
     std::optional<std::string> failure;
@@ -87,19 +89,40 @@ int runWatch(ipc::ByteSource& in, FrameOutput& out, std::vector<ipc::DeviceInfo>
     state->cv.notify_all();
   });
   if (!started) {
-    logLine(ipc::LogLevel::error, "this driver cannot watch for devices: " + started.error());
+    logLine(ipc::LogLevel::error, std::format("this driver cannot watch for devices: {}", started.error()));
     return kExitFailed;
   }
 
-  if (auto sent = out.send(ipc::Envelope{0, ipc::DeviceList{initial, true, report.driverName, report.pluginVersion}}); !sent) {
+  devices.whenAnswered([state] {
+    {
+      std::lock_guard lock(state->mutex);
+      state->answered = true;
+    }
+    state->cv.notify_all();
+  });
+  const Clock::time_point firstListAt = clock.now();
+  auto initial = devices.look();
+  if (!initial) {
     notices.stop();
-    logLine(ipc::LogLevel::error, "device list could not be written: " + sent.error().message);
+    logLine(ipc::LogLevel::error, initial.error());
+    return kExitFailed;
+  }
+  if (auto sent = out.send(ipc::Envelope{0, ipc::DeviceList{*initial, true, report.driverName, report.pluginVersion}}); !sent) {
+    notices.stop();
+    logLine(ipc::LogLevel::error, std::format("device list could not be written: {}", sent.error().message));
     return kExitFailed;
   }
   out.setConnected(true);
 
-  std::thread watcher([state, &out, &relist, &clock, timing, current = std::move(initial),
-                       lastListAt = clock.now()]() mutable {
+  std::thread watcher([state, &out, &devices, &clock, timing, current = std::move(*initial),
+                       lastListAt = firstListAt]() mutable {
+    const auto tell = [&](std::vector<ipc::DeviceInfo> after) {
+      for (const ipc::Envelope& change : entryChanges(current, after)) {
+        if (auto sent = out.send(change); !sent) return false;
+      }
+      current = std::move(after);
+      return true;
+    };
     std::optional<Clock::time_point> recheckAt;
     std::unique_lock lock(state->mutex);
     for (;;) {
@@ -127,26 +150,30 @@ int runWatch(ipc::ByteSource& in, FrameOutput& out, std::vector<ipc::DeviceInfo>
         state->listAsked = false;
         asked = true;
       }
+      const bool answered = std::exchange(state->answered, false);
+      if (!afterChange && !asked && answered) {
+        lock.unlock();
+        const bool told = tell(devices.known());
+        lock.lock();
+        if (!told) {
+          state->broken = true;
+          return;
+        }
+        continue;
+      }
       if (afterChange || asked) {
         lastListAt = now;
         lock.unlock();
-        auto after = relist();
+        auto after = devices.look();
         bool broken = false;
         if (!after) {
-          logLine(ipc::LogLevel::warning, "driver could not list its devices again: " + after.error());
+          logLine(ipc::LogLevel::warning, std::format("driver could not list its devices again: {}", after.error()));
         } else {
           const std::string why = afterChange && asked ? "after device change and at host's request"
                                   : afterChange        ? "after device change"
                                                        : "at host's request";
-          logLine(ipc::LogLevel::debug, "listed devices again " + why + ": " + std::to_string(after->size()) +
-                                            " device(s)");
-          for (const ipc::Envelope& change : entryChanges(current, *after)) {
-            if (auto sent = out.send(change); !sent) {
-              broken = true;
-              break;
-            }
-          }
-          current = std::move(*after);
+          logLine(ipc::LogLevel::debug, std::format("listed devices again {}: {} device(s)", why, after->size()));
+          broken = !tell(std::move(*after));
         }
         lock.lock();
         if (broken) {
@@ -172,7 +199,7 @@ int runWatch(ipc::ByteSource& in, FrameOutput& out, std::vector<ipc::DeviceInfo>
   for (;;) {
     auto frame = reader.next();
     if (!frame) {
-      logLine(ipc::LogLevel::error, "host's stream broke: " + frame.error().message);
+      logLine(ipc::LogLevel::error, std::format("host's stream broke: {}", frame.error().message));
       exit = kExitFailed;
       break;
     }
@@ -196,8 +223,7 @@ int runWatch(ipc::ByteSource& in, FrameOutput& out, std::vector<ipc::DeviceInfo>
       continue;
     }
     ipc::Refusal refusal{"this driver was started with --watch: it reports devices as they come and go, and answers "
-                         "no requests (start it with --device <id> to drive device)",
-                         0};
+                         "no requests (start it with --device <id> to drive device)"};
     if (auto sent = out.send(ipc::Envelope{*id, std::move(refusal)}); !sent && sent.error().broken) {
       exit = kExitFailed;
       break;

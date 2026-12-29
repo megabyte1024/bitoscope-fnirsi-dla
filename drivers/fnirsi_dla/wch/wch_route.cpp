@@ -4,6 +4,7 @@
 
 #include "wch/wch_route.h"
 
+#include <format>
 #include <utility>
 
 #include "usb_checks.h"
@@ -22,6 +23,13 @@ bool openedOnWch(const bitoscope::plugin::UsbDevice& device) {
   return route != nullptr && route->openedOnWch();
 }
 
+bool keepsRequest(const bitoscope::plugin::UsbDevice& device) {
+  bitoscope_usb_device* handle = device.get();
+  if (handle == nullptr || !handle->opened) return false;
+  auto* route = dynamic_cast<WchRoute*>(&handle->opened->system());
+  return route != nullptr && route->keepsRequest();
+}
+
 std::expected<UsbFingerprint, std::string> openedWchFingerprint(const bitoscope::plugin::UsbDevice& device) {
   bitoscope_usb_device* handle = device.get();
   if (handle == nullptr || !handle->opened) return std::unexpected(std::string("device not open"));
@@ -32,19 +40,10 @@ std::expected<UsbFingerprint, std::string> openedWchFingerprint(const bitoscope:
   });
 }
 
-std::expected<void, std::string> resetWchInEndpoint(const bitoscope::plugin::UsbDevice& device,
-                                                    uint8_t endpointAddress) {
-  bitoscope_usb_device* handle = device.get();
-  if (handle == nullptr || !handle->opened) return std::unexpected(std::string("device not open"));
-  auto* route = dynamic_cast<WchRoute*>(&handle->opened->system());
-  if (route == nullptr || !route->openedOnWch()) return std::unexpected(std::string("device is not on WCH driver"));
-  const sdk::UsbCall reset = route->resetInEndpoint(endpointAddress);
-  if (reset.kind != sdk::UsbCallKind::ok) return std::unexpected(reset.name);
-  return {};
-}
-
 std::optional<sdk::ExclusiveOpenResult> namedWchAnswer(std::optional<sdk::ExclusiveOpenResult> answer) {
-  if (answer && answer->outcome == sdk::ExclusiveOpenOutcome::failed) answer->detail = "WCH driver: " + answer->detail;
+  if (answer && answer->outcome == sdk::ExclusiveOpenOutcome::failed) {
+    answer->detail = std::format("WCH driver: {}", answer->detail);
+  }
   return answer;
 }
 
