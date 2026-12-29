@@ -11,8 +11,9 @@ The driver asks every connected unit for its model and lists it under that name:
 
 - FNIRSI DLA-16 Plus: supported with FNIRSI's own firmware and with the open source firmware
   ([fnirsi-dla-firmware](https://github.com/megabyte1024/fnirsi-dla-firmware)) 0.89 or newer.
-- FNIRSI DLA-32 Plus: supported with the open source firmware 0.91 or newer. **Not tested on a real DLA-32 Plus yet.** With
-  FNIRSI's own firmware it is listed, but captures are refused; install the open source firmware first.
+- FNIRSI DLA-32 Plus: supported with the open source firmware 0.91 or newer. With FNIRSI's own firmware it is listed, but
+  captures are refused; install the open source firmware first. The open source firmware 0.91 was tested on a real DLA-32
+  Plus: all 32 inputs and all fast modes, no wrong samples. **bitoscope itself has not been tested with it yet.**
 
 bitoscope can install the firmware: File > Update firmware... in its window, or `bitoscope_cli --flash-firmware FILE`. The
 driver refuses firmware made for the other model. An analyzer that waits for new firmware is listed as
