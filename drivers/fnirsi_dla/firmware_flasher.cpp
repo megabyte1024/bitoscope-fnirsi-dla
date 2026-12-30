@@ -10,6 +10,7 @@
 #include <utility>
 
 #include "boot_packets.h"
+#include "firmware_parts.h"
 #include "numbers_as_text.h"
 #include "own_boot_update.h"
 
@@ -33,6 +34,10 @@ std::string durationText(std::chrono::milliseconds duration) {
   const auto count = static_cast<uint64_t>(duration.count());
   if (count % 1000 == 0) return std::format("{} s", withThousands(count / 1000));
   return std::format("{} ms", withThousands(count));
+}
+
+bool holdsProjectImage(const FlashImages& images) {
+  return holdsOwnFirmwareMark(images.mcu) || markedFpgaModel(images.fpga).has_value();
 }
 
 }
@@ -231,6 +236,12 @@ FirmwareFlasher::Step<void> FirmwareFlasher::routeByBootloader(const McuVersion&
         Interrupt{entered_from_program ? Stop::kFail : Stop::kLeave,
                   std::format("analyzer runs unknown bootloader (byte 9 of version reply is {}); nothing written",
                               version.bootloader_mark)});
+  }
+  if (holdsProjectImage(images_)) {
+    return std::unexpected(Interrupt{Stop::kFail,
+                                     "this analyzer has FNIRSI bootloader, which does not install project firmware: "
+                                     "install project bootloader first, as README of project firmware describes; "
+                                     "nothing written"});
   }
   if (images_.mcu.empty() || images_.fpga.empty()) {
     return std::unexpected(Interrupt{Stop::kFail,

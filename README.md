@@ -12,12 +12,18 @@ The driver asks every connected unit for its model and lists it under that name:
 - FNIRSI DLA-16 Plus: supported with FNIRSI's own firmware and with the open source firmware
   ([fnirsi-dla-firmware](https://github.com/megabyte1024/fnirsi-dla-firmware)) 0.89 or newer.
 - FNIRSI DLA-32 Plus: supported with the open source firmware 0.91 or newer. With FNIRSI's own firmware it is listed, but
-  captures are refused; install the open source firmware first. The open source firmware 0.91 was tested on a real DLA-32
-  Plus: all 32 inputs and all fast modes, no wrong samples. **bitoscope itself has not been tested with it yet.**
+  captures are refused; install the open source bootloader and firmware first. The open source firmware 0.91 was tested
+  on a real DLA-32 Plus: all 32 inputs and all fast modes, no wrong samples. **bitoscope itself has not been tested with
+  it yet.**
 
 bitoscope can install the firmware: File > Update firmware... in its window, or `bitoscope_cli --flash-firmware FILE`. The
 driver refuses firmware made for the other model. An analyzer that waits for new firmware is listed as
 "FNIRSI DLA (bootloader)".
+
+The open source firmware needs its own bootloader on the analyzer. An analyzer as FNIRSI sells it has FNIRSI's bootloader:
+there the driver installs FNIRSI's firmware file and refuses the open source firmware before anything is written.
+Install the open source bootloader first, as the README of
+[fnirsi-dla-firmware](https://github.com/megabyte1024/fnirsi-dla-firmware) describes.
 
 A unit that cannot be used now, for example because another program is using it, is listed as
 "FNIRSI DLA", unavailable, with the reason. While bitoscope has a unit open, no other program can use it.

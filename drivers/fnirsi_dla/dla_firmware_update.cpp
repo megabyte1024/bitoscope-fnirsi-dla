@@ -160,8 +160,8 @@ bitoscope::plugin::FacetInfo firmwareUpdateFacetInfo(bool in_bootloader, std::st
   info.model = std::string(device_name);
   info.modelChoices = {std::string(kModel16), std::string(kModel32)};
   info.fileDescription =
-      "FNIRSI firmware file (.bin), project firmware file with MCU and FPGA image, or with project bootloader MCU or "
-      "FPGA image alone";
+      "FNIRSI firmware file (.bin), or with project bootloader also project firmware file with MCU and FPGA image, MCU "
+      "image alone or FPGA image alone";
   info.estimatedSeconds = kEstimatedSeconds;
   const auto encoded = fw::encodeInfo(info);
   return plugin::FacetInfo{std::string(fw::kFacetName), 1, 0, {}, encoded ? *encoded : std::vector<uint8_t>{}};
