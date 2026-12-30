@@ -54,6 +54,7 @@ constexpr auto kBuiltin = std::to_array<Builtin>({
     {"CLK", "CLK", false},
     {"CPOL", "CPOL", false},
     {"CPHA", "CPHA", false},
+    {"TPIU", "TPIU", false},
 });
 
 std::vector<Abbreviation> builtinCopy() {
