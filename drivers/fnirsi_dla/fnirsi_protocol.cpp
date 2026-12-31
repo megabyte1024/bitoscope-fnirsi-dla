@@ -153,6 +153,23 @@ std::optional<std::string> fpgaRefusal(const DlaModel& model, const McuVersion& 
                      design ? std::to_string(*design) : "unknown", versionText(mcu), needed->number, kReplugAdvice);
 }
 
+namespace {
+
+std::string_view modelOfBootloader(const McuVersion& version, std::span<const uint8_t> reply) {
+  constexpr uint8_t kMarkOfProjectBootloader = 1;
+  constexpr size_t kModelAt = 10;
+  constexpr uint8_t kFactoryCode16Inputs = 0xFC;
+  constexpr uint8_t kFactoryCode32Inputs = 0xFA;
+  if (version.application_running || version.bootloader_mark != kMarkOfProjectBootloader || reply.size() <= kModelAt) {
+    return {};
+  }
+  if (reply[kModelAt] == kFactoryCode16Inputs) return kDla16Plus.device_name;
+  if (reply[kModelAt] == kFactoryCode32Inputs) return kDla32Plus.device_name;
+  return {};
+}
+
+}
+
 std::optional<McuVersion> parseMcuVersionReply(std::span<const uint8_t> reply) {
   constexpr uint8_t kNextStartApplication = 0x61;
   constexpr uint8_t kNextStartBootloader = 0x62;
@@ -182,6 +199,7 @@ std::optional<McuVersion> parseMcuVersionReply(std::span<const uint8_t> reply) {
   }
   constexpr size_t kBootloaderMarkAt = kOwnMarkAt;
   v.bootloader_mark = reply.size() > kBootloaderMarkAt ? reply[kBootloaderMarkAt] : uint8_t{0};
+  v.bootloader_model = modelOfBootloader(v, reply);
   return v;
 }
 

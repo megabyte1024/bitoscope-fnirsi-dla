@@ -77,7 +77,7 @@ class SdkDlaUsb final : public DlaUsb {
       const bool bootloaderNext = info.mcu_version.next_start == NextStart::kBootloader;
       std::string description =
           std::format("bootloader running, next start: {}", bootloaderNext ? "bootloader" : "application");
-      return OpenedDla{std::move(device), {}, std::move(description), true, std::move(handOver)};
+      return OpenedDla{std::move(device), info.device_data.device_name, std::move(description), true, std::move(handOver)};
     }
     std::string description = connectDescription(info.mcu_version);
     std::string device_name = info.device_data.device_name;

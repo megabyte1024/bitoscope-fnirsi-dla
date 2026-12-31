@@ -74,7 +74,8 @@ bool OwnBootUpdate::installerRan() const { return mcu_ && holdsBootloaderInstall
 
 OwnBootUpdate::Stopped OwnBootUpdate::installerDidNotReturn(std::string_view reason) {
   return Stopped{std::format("bootloader installer did not bring analyzer back on USB ({}); if status light flashes red "
-                             "and blue, installer failed; if nothing answers after unplug and plug in, bootloader "
+                             "and blue, writing failed and installer goes on trying: leave analyzer plugged in for some "
+                             "minutes; if nothing answers after unplug and plug in, bootloader "
                              "must be installed with case open (fnirsi-dla-firmware README, section 'Optional: project "
                              "bootloader with case open')",
                              reason),

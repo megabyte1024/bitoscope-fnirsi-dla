@@ -63,6 +63,7 @@ struct McuVersion {
   bool own_firmware = false;
   bool busy = false;
   uint8_t bootloader_mark = 0;
+  std::string_view bootloader_model;
   std::optional<int32_t> applied_threshold_millivolts;
 };
 

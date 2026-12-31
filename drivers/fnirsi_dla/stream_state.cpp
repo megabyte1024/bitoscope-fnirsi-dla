@@ -40,6 +40,10 @@ std::string faultName(uint8_t fault) {
       return "analyzer lost setting of this capture: start again";
     case 13:
       return "FPGA design does not fit: unplug and replug analyzer";
+    case 14:
+      return "link between FPGA and MCU lost acknowledgement of block: start again";
+    case 15:
+      return "FPGA sends no more blocks: start again; if that does not help, unplug and replug analyzer";
     default:
       return std::format("fault {}", fault);
   }

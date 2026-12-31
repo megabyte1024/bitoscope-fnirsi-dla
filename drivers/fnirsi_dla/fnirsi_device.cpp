@@ -246,7 +246,9 @@ std::expected<ConnectInfo, FnirsiDevice::IdentifyFailure> FnirsiDevice::identify
     return failure("malformed GetMCUVersion reply", wrong ? std::move(*version_reply) : std::vector<uint8_t>{});
   }
   if (!mcu->application_running) {
-    return ConnectInfo{*mcu, DeviceData{}};
+    ConnectInfo waiting{*mcu, DeviceData{}};
+    waiting.device_data.device_name = mcu->bootloader_model;
+    return waiting;
   }
 
   auto device_data_reply = sendDirect(DirectCommand::kGetDeviceData, {}, readReply, Deadline::none());

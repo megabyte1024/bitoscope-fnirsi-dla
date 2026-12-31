@@ -108,7 +108,7 @@ std::expected<void, plugin::DeviceFailure> DlaDriver::identify(const plugin::Fou
   if (!identity) return std::unexpected(std::move(identity.error()));
   if (identity->in_bootloader) {
     (void)device.setName(kDlaBootloaderDisplayName);
-    if (auto added = device.add(firmwareUpdateFacetInfo(true, {})); !added) {
+    if (auto added = device.add(firmwareUpdateFacetInfo(true, identity->device_name)); !added) {
       return std::unexpected(plugin::DeviceFailure{plugin::DeviceProblem::other, std::move(added.error())});
     }
     return {};
@@ -144,7 +144,7 @@ std::expected<std::unique_ptr<plugin::Session>, plugin::DeviceFailure> DlaDriver
   if (opened->in_bootloader) {
     const std::string name = std::format("{} {}", kDlaBootloaderDisplayName, unit.id);
     plugin::log(plugin::LogLevel::info, "connected to {} ({})", name, opened->description);
-    FirmwareUpdateSetup update{true, {}, std::move(opened->update_transport), update_tuning_};
+    FirmwareUpdateSetup update{true, opened->device_name, std::move(opened->update_transport), update_tuning_};
     return std::make_unique<DlaBootloaderSession>(std::move(opened->device), name, std::move(update));
   }
   const DlaModel* const model = dlaModelNamed(opened->device_name);

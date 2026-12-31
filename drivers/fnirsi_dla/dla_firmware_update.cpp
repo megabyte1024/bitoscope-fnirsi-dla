@@ -158,7 +158,8 @@ bitoscope::plugin::FacetInfo firmwareUpdateFacetInfo(bool in_bootloader, std::st
   fw::FirmwareUpdateInfo info;
   info.running = in_bootloader ? fw::Running::bootloader : fw::Running::program;
   info.model = std::string(device_name);
-  info.modelChoices = {std::string(kModel16), std::string(kModel32)};
+  const bool bootloader_names_model = in_bootloader && !device_name.empty();
+  if (!bootloader_names_model) info.modelChoices = {std::string(kModel16), std::string(kModel32)};
   info.fileDescription =
       "FNIRSI firmware file (.bin), or with project bootloader also project firmware file with MCU and FPGA image, MCU "
       "image alone or FPGA image alone";
@@ -257,7 +258,7 @@ DlaFirmwareUpdate::Verdict DlaFirmwareUpdate::judge(std::string_view named_model
   }
   verdict.reply.sha256.assign(parts->sha256.begin(), parts->sha256.end());
   const std::optional<FirmwareModel> analyzer =
-      firmwareModelOfDevice(setup_.in_bootloader ? named_model : std::string_view(setup_.device_name));
+      firmwareModelOfDevice(setup_.device_name.empty() ? named_model : std::string_view(setup_.device_name));
   const PartsVerdict judged = judgeFirmwareParts(*parts, upload_, upload_name_, analyzer, confirmed);
   if (judged.file_model) verdict.reply.fileModel = modelText(*judged.file_model);
   if (!judged.fit) {
