@@ -55,6 +55,12 @@ bool holdsText(std::span<const uint8_t> image, std::string_view text) {
   return !std::ranges::search(image, text, {}, {}, [](char c) { return static_cast<uint8_t>(c); }).empty();
 }
 
+bool beginsWithJump(std::span<const uint8_t> mcu_image) {
+  constexpr uint8_t kJalToX0 = 0x6F;
+  constexpr uint8_t kLowBitsOfRd = 0x0F;
+  return mcu_image.size() > 1 && mcu_image[0] == kJalToX0 && (mcu_image[1] & kLowBitsOfRd) == 0;
+}
+
 std::optional<FirmwareModel> identifiedModel(const FirmwareParts& parts) {
   if (parts.fpga) {
     if (const auto model = knownFpgaModel(parts.fpga_crc)) return model;
@@ -98,6 +104,7 @@ std::expected<FirmwareParts, std::string> splitFirmwareFile(std::span<const uint
     parts.marked_model = markedFpgaModel(imageBytes(file, container->fpga));
     return parts;
   }
+  if (beginsLikeFirmwareFile(file)) return std::unexpected(std::move(container.error()));
   parts.fpga_crc = crc32(file);
   if (knownFpgaModel(parts.fpga_crc)) {
     parts.layout = FileLayout::kFpgaImage;
@@ -105,6 +112,9 @@ std::expected<FirmwareParts, std::string> splitFirmwareFile(std::span<const uint
     return parts;
   }
   if (file.size() >= kMinMcuImageBytes && file.size() <= kMaxMcuImageBytes) {
+    if (!beginsWithJump(file)) {
+      return std::unexpected("file is no firmware: MCU image does not begin with jump instruction");
+    }
     parts.layout = FileLayout::kMcuImage;
     parts.mcu = wholeFileAs(kRawMcuWireName, file.size());
     return parts;

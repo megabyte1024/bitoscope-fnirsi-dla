@@ -25,6 +25,7 @@ constexpr size_t kNameSize = 0x20;
 constexpr size_t kOffsetField = 0x20;
 constexpr size_t kSizeField = 0x24;
 constexpr size_t kLastByteField = 0x28;
+constexpr std::string_view kMcuNamePrefix = "APP_";
 constexpr std::string_view kBinSuffix = ".bin";
 
 constexpr uint8_t hexDigit(char c) {
@@ -90,12 +91,18 @@ std::expected<FirmwareImage, std::string> readImage(std::span<const uint8_t> fil
 
 }
 
+bool beginsLikeFirmwareFile(std::span<const uint8_t> file) {
+  return file.size() >= kMcuNamePrefix.size() &&
+         std::ranges::equal(file.first(kMcuNamePrefix.size()), kMcuNamePrefix, {}, {},
+                            [](char c) { return static_cast<uint8_t>(c); });
+}
+
 std::expected<FirmwareFile, std::string> parseFirmwareFile(std::span<const uint8_t> file) {
   if (file.size() < kHeaderSize) {
     return std::unexpected(
         std::format("firmware file has {} bytes; its header alone has {}", withThousands(file.size()), kHeaderSize));
   }
-  auto mcu = readImage(file, 1, "APP_", "MCU");
+  auto mcu = readImage(file, 1, kMcuNamePrefix, "MCU");
   if (!mcu) return std::unexpected(std::move(mcu.error()));
   auto fpga = readImage(file, 2, "FPGA_", "FPGA");
   if (!fpga) return std::unexpected(std::move(fpga.error()));

@@ -31,6 +31,7 @@ struct FirmwareFile {
   std::optional<FirmwareModel> known_model;
 };
 
+bool beginsLikeFirmwareFile(std::span<const uint8_t> file);
 std::expected<FirmwareFile, std::string> parseFirmwareFile(std::span<const uint8_t> file);
 
 std::span<const uint8_t> imageBytes(std::span<const uint8_t> file, const FirmwareImage& image);
