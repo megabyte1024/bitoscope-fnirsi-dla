@@ -108,7 +108,8 @@ For good, on systems that start with GRUB (Debian, Ubuntu and others): add `usbc
   channel can be left out of it; all channels stay aligned in time. Needs the open source firmware
   0.90 or newer.
 - Signal generator: square wave (PWM) on outputs P0-P3, 1 Hz to 100 MHz, adjustable duty cycle. It cannot be changed while
-  a capture runs.
+  a capture runs. An output stays on after the program that started it has ended, until it is stopped or the analyzer is
+  unplugged.
 
 ## Prerequisites
 
