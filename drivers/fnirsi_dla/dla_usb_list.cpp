@@ -8,7 +8,6 @@
 #include <utility>
 
 #include "fnirsi_protocol.h"
-#include "usb_inventory.h"
 
 namespace fnirsi {
 

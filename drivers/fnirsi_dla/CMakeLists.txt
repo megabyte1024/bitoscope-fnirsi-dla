@@ -39,7 +39,7 @@ bitoscope_enable_warnings(fnirsi_update_usb)
 
 add_library(fnirsi_usb_list STATIC dla_usb_list.cpp)
 target_include_directories(fnirsi_usb_list PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(fnirsi_usb_list PUBLIC bitoscope_driver_usb_sdk_internal PRIVATE fnirsi_protocol)
+target_link_libraries(fnirsi_usb_list PUBLIC bitoscope_driver_usb_sdk PRIVATE fnirsi_protocol)
 target_compile_features(fnirsi_usb_list PUBLIC cxx_std_23)
 bitoscope_enable_warnings(fnirsi_usb_list)
 
@@ -111,7 +111,7 @@ add_library(fnirsi_wch STATIC
     wch/windows_usb_tree.cpp
 )
 target_include_directories(fnirsi_wch PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(fnirsi_wch PUBLIC bitoscope_driver_usb_sdk_internal fnirsi_usb_fingerprint)
+target_link_libraries(fnirsi_wch PUBLIC bitoscope_driver_usb_sdk fnirsi_usb_fingerprint)
 if(WIN32)
   target_link_libraries(fnirsi_wch PRIVATE cfgmgr32)
 endif()
@@ -124,8 +124,7 @@ target_link_libraries(fnirsi_usb PUBLIC fnirsi_protocol fnirsi_deadline fnirsi_c
 target_compile_features(fnirsi_usb PUBLIC cxx_std_23)
 bitoscope_enable_warnings(fnirsi_usb)
 
-add_library(fnirsi_dla_facets STATIC dla_analyzer.cpp dla_signal_generator.cpp dla_driver.cpp dla_firmware_update.cpp
-            capture_lock.cpp)
+add_library(fnirsi_dla_facets STATIC dla_analyzer.cpp dla_signal_generator.cpp dla_driver.cpp dla_firmware_update.cpp)
 target_link_libraries(fnirsi_dla_facets PUBLIC fnirsi_applied_threshold fnirsi_numbered_blocks)
 target_include_directories(fnirsi_dla_facets PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(fnirsi_dla_facets
@@ -146,58 +145,9 @@ bitoscope_driver_executable(fnirsi_dla)
 target_compile_features(fnirsi_dla PRIVATE cxx_std_23)
 bitoscope_enable_warnings(fnirsi_dla)
 
-add_library(fnirsi_pwm_check STATIC tools/pwm_check.cpp tools/pwm_synth.cpp tools/soak_plan.cpp tools/run_segments.cpp
-            tools/loopback_args.cpp)
-target_include_directories(fnirsi_pwm_check PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/tools)
-target_link_libraries(fnirsi_pwm_check PUBLIC bitoscope_bulk_ring PRIVATE fnirsi_protocol bitoscope_display_text Threads::Threads)
-target_compile_features(fnirsi_pwm_check PUBLIC cxx_std_23)
-bitoscope_enable_warnings(fnirsi_pwm_check)
-
-add_library(fnirsi_dla_tool_session STATIC tools/dla_session.cpp tools/ring_reader.cpp)
-target_include_directories(fnirsi_dla_tool_session PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/tools)
-target_link_libraries(fnirsi_dla_tool_session PUBLIC
-    bitoscope_cli_drivers
-    bitoscope_bulk_ring
-    fnirsi_pwm_check
-)
-target_compile_features(fnirsi_dla_tool_session PUBLIC cxx_std_23)
-bitoscope_enable_warnings(fnirsi_dla_tool_session)
-
-add_executable(fnirsi_dla_loopback_check tools/loopback_check.cpp)
-target_link_libraries(fnirsi_dla_loopback_check PRIVATE
-    fnirsi_dla_tool_session
-    fnirsi_protocol
-)
-add_dependencies(fnirsi_dla_loopback_check fnirsi_dla)
-target_compile_definitions(fnirsi_dla_loopback_check PRIVATE
-    BITOSCOPE_DEFAULT_DRIVER_DIR="$<TARGET_FILE_DIR:fnirsi_dla>"
-)
-target_compile_features(fnirsi_dla_loopback_check PRIVATE cxx_std_23)
-bitoscope_enable_warnings(fnirsi_dla_loopback_check)
-
-add_executable(fnirsi_dla_max_throughput_soak_test tools/max_throughput_soak_test.cpp)
-target_link_libraries(fnirsi_dla_max_throughput_soak_test PRIVATE
-    fnirsi_dla_tool_session
-    fnirsi_protocol
-    fnirsi_pwm_check
-    bitoscope_display_text
-    bitoscope_console_code_page
-)
-add_dependencies(fnirsi_dla_max_throughput_soak_test fnirsi_dla)
-target_compile_definitions(fnirsi_dla_max_throughput_soak_test PRIVATE
-    BITOSCOPE_DEFAULT_DRIVER_DIR="$<TARGET_FILE_DIR:fnirsi_dla>"
-)
-target_compile_features(fnirsi_dla_max_throughput_soak_test PRIVATE cxx_std_23)
-bitoscope_enable_warnings(fnirsi_dla_max_throughput_soak_test)
-
 add_library(fnirsi_numbered_blocks STATIC numbered_blocks.cpp)
 target_link_libraries(fnirsi_numbered_blocks PUBLIC fnirsi_crc32)
 target_include_directories(fnirsi_numbered_blocks PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(fnirsi_numbered_blocks PRIVATE bitoscope_display_text)
 target_compile_features(fnirsi_numbered_blocks PUBLIC cxx_std_23)
 bitoscope_enable_warnings(fnirsi_numbered_blocks)
-
-add_executable(fnirsi_dla_pwm_check_throughput tools/pwm_check_throughput.cpp)
-target_link_libraries(fnirsi_dla_pwm_check_throughput PRIVATE fnirsi_pwm_check)
-target_compile_features(fnirsi_dla_pwm_check_throughput PRIVATE cxx_std_23)
-bitoscope_enable_warnings(fnirsi_dla_pwm_check_throughput)

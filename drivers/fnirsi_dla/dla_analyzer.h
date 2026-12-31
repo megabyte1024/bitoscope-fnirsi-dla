@@ -14,7 +14,6 @@
 
 #include "applied_threshold.h"
 #include "bitoscope_driver_usb_cpp.h"
-#include "capture_lock.h"
 #include "deadline.h"
 #include "dla_model.h"
 #include "fnirsi_protocol.h"
@@ -34,7 +33,7 @@ bitoscope::plugin::LogicAnalyzerInfo dlaAnalyzerInfo(const DlaModel& model, DlaU
 class DlaAnalyzer final : public bitoscope::plugin::LogicAnalyzer {
  public:
   DlaAnalyzer(const DlaModel& model, std::shared_ptr<SampleStreamDevice> device, DlaUsbDriver usb_driver,
-              std::shared_ptr<CaptureLock> capture_lock, WaitClock clock = steadyWaitClock());
+              WaitClock clock = steadyWaitClock());
 
   std::expected<void, std::string> prepare(const bitoscope::plugin::Capture& capture,
                                            bitoscope::plugin::Sink& sink) override;
@@ -49,7 +48,6 @@ class DlaAnalyzer final : public bitoscope::plugin::LogicAnalyzer {
   DlaModel model_;
   std::shared_ptr<SampleStreamDevice> device_;
   DlaUsbDriver usb_driver_;
-  std::shared_ptr<CaptureLock> capture_lock_;
   WaitClock clock_;
   std::array<uint8_t, kParameterSettingSize> parameter_setting_{};
   uint32_t recorded_mask_ = 0;

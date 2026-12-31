@@ -8,8 +8,8 @@
 #include <string>
 #include <vector>
 
+#include "bitoscope_driver_usb_access.h"
 #include "bitoscope_driver_usb_cpp.h"
-#include "usb_device.h"
 
 namespace fnirsi {
 

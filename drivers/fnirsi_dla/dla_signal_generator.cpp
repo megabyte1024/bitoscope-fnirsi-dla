@@ -68,9 +68,8 @@ uint64_t nearestPwmFrequencyHz(uint64_t wanted_hz) {
   return (kStepsPerSecond + steps / 2) / steps;
 }
 
-DlaSignalGenerator::DlaSignalGenerator(std::shared_ptr<FramedCommandSender> device,
-                                       std::shared_ptr<CaptureLock> capture_lock, WaitClock clock)
-    : device_(std::move(device)), capture_lock_(std::move(capture_lock)), clock_(std::move(clock)) {}
+DlaSignalGenerator::DlaSignalGenerator(std::shared_ptr<FramedCommandSender> device, WaitClock clock)
+    : device_(std::move(device)), clock_(std::move(clock)) {}
 
 bitoscope::plugin::SignalGeneratorInfo dlaGeneratorInfo() {
   bitoscope::plugin::SignalGeneratorInfo info;
@@ -79,6 +78,7 @@ bitoscope::plugin::SignalGeneratorInfo dlaGeneratorInfo() {
   info.minFrequencyMilliHz = 1'000;
   info.maxFrequencyMilliHz = uint64_t{kMaxPwmFrequencyHz} * 1000;
   info.supportsSynchronizedStart = false;
+  info.lockedDuringCapture = true;
   info.properties = dlaGeneratorProperties();
   return info;
 }
@@ -111,8 +111,6 @@ std::expected<std::optional<bitoscope::plugin::SquareWave>, std::string> DlaSign
 
 std::expected<std::string, std::string> DlaSignalGenerator::configure(uint32_t channelMask,
                                                                         const bitoscope::plugin::Waveform& waveform) {
-  const auto idle = capture_lock_->holdIdle();
-  if (!idle) return std::unexpected(idle.error());
   auto ports = portsOf(channelMask);
   if (!ports) return std::unexpected(ports.error());
   auto square = squareOf(waveform);
@@ -131,8 +129,6 @@ std::expected<std::string, std::string> DlaSignalGenerator::configure(uint32_t c
 std::expected<std::string, std::string> DlaSignalGenerator::start(uint32_t channelMask,
                                                                     const bitoscope::plugin::Waveform& waveform) {
   const Deadline deadline(kRequestLimit, clock_);
-  const auto idle = capture_lock_->holdIdle();
-  if (!idle) return std::unexpected(idle.error());
   auto ports = portsOf(channelMask);
   if (!ports) return std::unexpected(ports.error());
   auto square = squareOf(waveform);
@@ -164,8 +160,6 @@ std::expected<std::string, std::string> DlaSignalGenerator::start(uint32_t chann
 
 std::expected<std::string, std::string> DlaSignalGenerator::stop(uint32_t channelMask) {
   const Deadline deadline(kRequestLimit, clock_);
-  const auto idle = capture_lock_->holdIdle();
-  if (!idle) return std::unexpected(idle.error());
   auto ports = portsOf(channelMask);
   if (!ports) return std::unexpected(ports.error());
   std::string failures;
@@ -272,11 +266,6 @@ std::vector<bitoscope::plugin::PropertyNode> dlaGeneratorProperties() {
 std::expected<void, bitoscope::plugin::PropertyRefusal> DlaSignalGenerator::applyProperties(
     std::span<const bitoscope::plugin::PropertyValue> values, [[maybe_unused]] bool capturing) {
   const Deadline deadline(kRequestLimit, clock_);
-  const auto idle = capture_lock_->holdIdle();
-  if (!idle) {
-    return std::unexpected(
-        bitoscope::plugin::PropertyRefusal{values.empty() ? std::string() : values.front().id, idle.error()});
-  }
   Outputs next = outputs_;
   std::array<std::string, kSigGenOutputs> named{};
   for (const bitoscope::plugin::PropertyValue& value : values) {

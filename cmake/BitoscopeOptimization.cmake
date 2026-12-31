@@ -13,6 +13,32 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$" AND CMAKE_CXX_COMPILE
   set(BITOSCOPE_PROCESSOR_LEVEL -march=x86-64-v2)
 endif()
 
+set(BITOSCOPE_PARALLEL_LTO_LINK OFF)
+if(BITOSCOPE_LTO AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_GENERATOR STREQUAL "Ninja"
+   AND CMAKE_BUILD_TYPE STREQUAL "Release" AND BITOSCOPE_BUILD_JOBS GREATER 1)
+  find_program(BITOSCOPE_FLOCK flock)
+  mark_as_advanced(BITOSCOPE_FLOCK)
+  if(BITOSCOPE_FLOCK)
+    set(BITOSCOPE_PARALLEL_LTO_LINK ON)
+    set_property(GLOBAL APPEND PROPERTY JOB_POOLS bitoscope_parallel_lto_link=1)
+    set(_bitoscope_build_lock "${CMAKE_BINARY_DIR}/build_jobs.lock")
+    foreach(_bitoscope_lto_lang C CXX)
+      # WHY: The link runs as many jobs as the build may, so compile jobs share the lock that it holds alone.
+      list(PREPEND CMAKE_${_bitoscope_lto_lang}_COMPILER_LAUNCHER "${BITOSCOPE_FLOCK}" --shared "${_bitoscope_build_lock}")
+      set(BITOSCOPE_${_bitoscope_lto_lang}_LINKER_LAUNCHER
+          "${BITOSCOPE_FLOCK}" --exclusive "${_bitoscope_build_lock}" ${CMAKE_${_bitoscope_lto_lang}_LINKER_LAUNCHER})
+    endforeach()
+  endif()
+endif()
+
+function(bitoscope_link_lto_in_parallel target)
+  target_link_options(${target} PRIVATE -flto=${BITOSCOPE_BUILD_JOBS} -flto-partition=balanced)
+  set_target_properties(${target} PROPERTIES
+    JOB_POOL_LINK bitoscope_parallel_lto_link
+    C_LINKER_LAUNCHER "${BITOSCOPE_C_LINKER_LAUNCHER}"
+    CXX_LINKER_LAUNCHER "${BITOSCOPE_CXX_LINKER_LAUNCHER}")
+endfunction()
+
 function(bitoscope_optimize_own_targets dir)
   get_property(subdirs DIRECTORY "${dir}" PROPERTY SUBDIRECTORIES)
   foreach(subdir IN LISTS subdirs)
@@ -40,6 +66,9 @@ function(bitoscope_optimize_own_targets dir)
     get_target_property(lto ${target} INTERPROCEDURAL_OPTIMIZATION_RELEASE)
     if(BITOSCOPE_LTO AND lto STREQUAL "lto-NOTFOUND")
       set_target_properties(${target} PROPERTIES INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
+      if(BITOSCOPE_PARALLEL_LTO_LINK AND type MATCHES "^(SHARED_LIBRARY|MODULE_LIBRARY|EXECUTABLE)$")
+        bitoscope_link_lto_in_parallel(${target})
+      endif()
     elseif(NOT BITOSCOPE_LTO)
       target_link_options(${target} PRIVATE "$<$<CONFIG:Release>:-fno-lto>")
     endif()

@@ -33,9 +33,8 @@ DlaSession::DlaSession(const DlaModel& model, std::shared_ptr<SampleStreamDevice
       name_(std::move(name)),
       gate_(std::make_shared<UpdateGate>()),
       gated_(std::make_shared<GatedDevice>(device_, gate_)),
-      capture_lock_(std::make_shared<CaptureLock>()),
-      analyzer_(model, gated_, usb_driver, capture_lock_),
-      generator_(gated_, capture_lock_),
+      analyzer_(model, gated_, usb_driver),
+      generator_(gated_),
       update_(std::move(update), gate_) {}
 
 DlaSession::~DlaSession() { plugin::log(plugin::LogLevel::info, "closing {}", name_); }

@@ -25,7 +25,6 @@
 #include <vector>
 
 #include "bitoscope_plugin_common_cpp.h"
-#include "libusb_bus.h"
 #include "wch/manufacturer_app.h"
 #include "wch/windows_usb_drivers.h"
 
@@ -239,9 +238,7 @@ class WindowsWchPort final : public WchPort {
 };
 
 std::expected<std::vector<WchListedDevice>, UsbCall> listWchDevices() {
-  auto bus = makeLibusbBus();
-  if (!bus) return std::unexpected(UsbCall{UsbCallKind::other, bus.error()});
-  const auto records = (*bus)->enumerate();
+  const auto records = listUsbDevices();
   if (!records) return std::unexpected(UsbCall{UsbCallKind::other, records.error()});
   const auto windows = listWindowsUsbDevices();
   if (!windows) return std::unexpected(UsbCall{UsbCallKind::other, windows.error()});

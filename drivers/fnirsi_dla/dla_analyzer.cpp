@@ -110,12 +110,8 @@ std::string whyNotReady(const std::string& last_reason, const Deadline& deadline
 uint64_t prerollSamples(uint32_t preroll_ms, uint64_t hz) { return (uint64_t{preroll_ms} * hz + 999) / 1000; }
 
 DlaAnalyzer::DlaAnalyzer(const DlaModel& model, std::shared_ptr<SampleStreamDevice> device, DlaUsbDriver usb_driver,
-                         std::shared_ptr<CaptureLock> capture_lock, WaitClock clock)
-    : model_(model),
-      device_(std::move(device)),
-      usb_driver_(usb_driver),
-      capture_lock_(std::move(capture_lock)),
-      clock_(std::move(clock)) {
+                         WaitClock clock)
+    : model_(model), device_(std::move(device)), usb_driver_(usb_driver), clock_(std::move(clock)) {
   applied_threshold_.isNow(device_->appliedThresholdMillivolts(), AppliedThreshold::Clock::now());
 }
 
@@ -313,7 +309,6 @@ std::expected<void, std::string> DlaAnalyzer::stopDevice() {
 
 std::expected<void, std::string> DlaAnalyzer::capture(const bitoscope::plugin::Capture&,
                                                       bitoscope::plugin::Sink& sink) {
-  const CaptureLock::Capturing generator_locked(*capture_lock_);
   auto blocks = BlockPayload::create(block_skip_bytes_, kBlockChunkBlocks * kBlockPayloadBytes);
   if (!blocks) return std::unexpected(blocks.error());
   std::atomic<bool> overflow_cause_given{false};

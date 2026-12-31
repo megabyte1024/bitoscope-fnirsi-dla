@@ -13,9 +13,8 @@
 #include <string>
 #include <vector>
 
-#include "usb_device.h"
+#include "bitoscope_driver_usb_access.h"
 #include "usb_fingerprint.h"
-#include "usb_inventory.h"
 
 namespace fnirsi::wch {
 

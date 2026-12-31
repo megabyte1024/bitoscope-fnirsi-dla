@@ -69,7 +69,6 @@ class DlaSession final : public bitoscope::plugin::Session {
   std::string name_;
   std::shared_ptr<UpdateGate> gate_;
   std::shared_ptr<GatedDevice> gated_;
-  std::shared_ptr<CaptureLock> capture_lock_;
   DlaAnalyzer analyzer_;
   DlaSignalGenerator generator_;
   DlaFirmwareUpdate update_;

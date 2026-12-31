@@ -9,7 +9,7 @@ set(_bitoscope_deps_howto
   "  cmake -S third_party -B build-deps -DCMAKE_INSTALL_PREFIX=${BITOSCOPE_DEPS_DIR} -DCMAKE_BUILD_TYPE=Release\n"
   "  cmake --build build-deps --target install\n"
   "Debug build of project needs Debug deps too (own build directory, -DCMAKE_BUILD_TYPE=Debug).\n"
-  "Visual Studio: one build directory, built with --config Debug and --config Release;\n"
+  "Visual Studio or Ninja Multi-Config: one build directory, built with --config Debug and --config Release;\n"
   "a Release-only build directory (-DCMAKE_CONFIGURATION_TYPES=Release) needs --config Release only.")
 
 set(BITOSCOPE_DEPS_PREFIX "")

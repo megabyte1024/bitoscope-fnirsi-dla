@@ -14,7 +14,6 @@
 #include <vector>
 
 #include "bitoscope_driver_usb_cpp.h"
-#include "capture_lock.h"
 #include "deadline.h"
 #include "frame_sender.h"
 
@@ -34,8 +33,7 @@ bitoscope::plugin::SignalGeneratorInfo dlaGeneratorInfo();
 
 class DlaSignalGenerator final : public bitoscope::plugin::SignalGenerator {
  public:
-  DlaSignalGenerator(std::shared_ptr<FramedCommandSender> device, std::shared_ptr<CaptureLock> capture_lock,
-                     WaitClock clock = steadyWaitClock());
+  explicit DlaSignalGenerator(std::shared_ptr<FramedCommandSender> device, WaitClock clock = steadyWaitClock());
 
   std::expected<std::string, std::string> start(uint32_t channelMask,
                                                 const bitoscope::plugin::Waveform& waveform) override;
@@ -70,7 +68,6 @@ class DlaSignalGenerator final : public bitoscope::plugin::SignalGenerator {
                             const Deadline& deadline);
 
   std::shared_ptr<FramedCommandSender> device_;
-  std::shared_ptr<CaptureLock> capture_lock_;
   WaitClock clock_;
   Outputs outputs_{};
   std::array<bool, kSigGenOutputs> needs_frame_{};

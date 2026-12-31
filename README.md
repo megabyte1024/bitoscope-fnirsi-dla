@@ -182,9 +182,6 @@ On Windows add `--config Release`.
 
 - `build/bin/fnirsi_dla`: the driver executable (`build\bin\Release\fnirsi_dla.exe` on Windows, with `libusb-1.0.dll`
   beside it)
-- `build/drivers/fnirsi_dla/`: the hardware check tools `fnirsi_dla_loopback_check` and
-  `fnirsi_dla_max_throughput_soak_test`, and the speed test `fnirsi_dla_pwm_check_throughput`, which needs no analyzer
-  (on Windows in its subfolder `Release`)
 
 ## License
 

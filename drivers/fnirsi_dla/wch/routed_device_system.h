@@ -7,7 +7,7 @@
 #include <expected>
 #include <memory>
 
-#include "usb_device.h"
+#include "bitoscope_driver_usb_access.h"
 
 namespace fnirsi::wch {
 
