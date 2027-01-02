@@ -23,7 +23,6 @@ if(BITOSCOPE_LTO AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_GENERATOR ST
     set_property(GLOBAL APPEND PROPERTY JOB_POOLS bitoscope_parallel_lto_link=1)
     set(_bitoscope_build_lock "${CMAKE_BINARY_DIR}/build_jobs.lock")
     foreach(_bitoscope_lto_lang C CXX)
-      # WHY: The link runs as many jobs as the build may, so compile jobs share the lock that it holds alone.
       list(PREPEND CMAKE_${_bitoscope_lto_lang}_COMPILER_LAUNCHER "${BITOSCOPE_FLOCK}" --shared "${_bitoscope_build_lock}")
       set(BITOSCOPE_${_bitoscope_lto_lang}_LINKER_LAUNCHER
           "${BITOSCOPE_FLOCK}" --exclusive "${_bitoscope_build_lock}" ${CMAKE_${_bitoscope_lto_lang}_LINKER_LAUNCHER})
