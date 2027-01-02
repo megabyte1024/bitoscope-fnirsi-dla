@@ -110,6 +110,8 @@ constexpr std::array kFpgaDesignsOldestFirst{
     FpgaDesign{kDla16Plus, 8, {0, 89}},
     FpgaDesign{kDla16Plus, 16'009, {0, 91}},
     FpgaDesign{kDla32Plus, 32'009, {0, 91}},
+    FpgaDesign{kDla16Plus, 16'010, {0, 95}},
+    FpgaDesign{kDla32Plus, 32'010, {0, 95}},
 };
 
 const FpgaDesign* fpgaDesignNumbered(std::optional<uint16_t> number) {
