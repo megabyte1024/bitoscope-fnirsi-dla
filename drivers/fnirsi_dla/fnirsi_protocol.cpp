@@ -129,6 +129,14 @@ const FpgaDesign* fpgaDesignDrivenBy(const DlaModel& model, FirmwareVersion mcu)
   return driven;
 }
 
+bool isNewerThanKnownDesigns(const DlaModel& model, uint16_t number) {
+  constexpr uint32_t kDesignsPerModel = 1000;
+  if (number / kDesignsPerModel != model.inputs) return false;
+  return std::ranges::none_of(kFpgaDesignsOldestFirst, [&](const FpgaDesign& known) {
+    return known.model.device_name == model.device_name && known.number >= number;
+  });
+}
+
 std::string versionText(FirmwareVersion version) { return std::format("{}.{}", version.first, version.second); }
 
 }
@@ -151,6 +159,10 @@ std::optional<std::string> fpgaRefusal(const DlaModel& model, const McuVersion& 
   if (running != nullptr && mcu < running->first_mcu) {
     return std::format("FPGA design {} needs MCU firmware {} or newer, analyzer runs {}: update firmware",
                        running->number, versionText(running->first_mcu), versionText(mcu));
+  }
+  if (design && isNewerThanKnownDesigns(model, *design)) {
+    return std::format("firmware is newer than this bitoscope knows (MCU {}, FPGA design {}): update bitoscope",
+                       versionText(mcu), *design);
   }
   if (needed == nullptr) return std::format("MCU firmware {} is too old: update firmware", versionText(mcu));
   return std::format("FPGA design is {}, MCU firmware {} needs {}: {}; if that does not help, update firmware",
