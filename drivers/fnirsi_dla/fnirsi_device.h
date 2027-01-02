@@ -148,6 +148,7 @@ class FnirsiDevice final : public SampleStreamDevice {
   void noteFingerprint(const std::expected<UsbFingerprint, std::string>& seen);
   void recoverUnansweredCommands(bool recover);
   void clearCommandEndpoints();
+  void stopCaptureOfDeadProgram();
   struct IdentifyFailure {
     std::string text;
     std::vector<uint8_t> wrong_answer;

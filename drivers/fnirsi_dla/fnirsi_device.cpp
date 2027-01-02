@@ -292,6 +292,7 @@ std::expected<void, plugin::DeviceFailure> FnirsiDevice::connectOpened(
     return speed == plugin::UsbSpeed::super || speed == plugin::UsbSpeed::superPlus;
   };
   if (!superSpeed() && usb_.speed() != plugin::UsbSpeed::high) return refuseLinkSpeed();
+  stopCaptureOfDeadProgram();
 
   const auto tellAndRestartUsb = [&tell_usb_restart] {
     if (tell_usb_restart) tell_usb_restart();
@@ -426,6 +427,10 @@ std::expected<std::optional<int32_t>, std::string> FnirsiDevice::appliedThreshol
   return askUntilReady(deadline.earlierBy(kTimeAfterWaits), deadline).transform([](const McuVersion& version) {
     return version.applied_threshold_millivolts;
   });
+}
+
+void FnirsiDevice::stopCaptureOfDeadProgram() {
+  if (ours_by_strings_) (void)stopOverControl(controlOut());
 }
 
 std::expected<void, std::string> FnirsiDevice::stopStream() {
